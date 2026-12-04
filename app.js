@@ -25,6 +25,8 @@
     verifOficinaDraft: '',
     activeFichaSbn: '',
     activeRegPapeleta: '',
+    activeEditPapeleta: '',
+    editPapItems: [],
     userModalCallback: null,
     scanner: null,
     scannerMode: null, // 'VERIF' | 'FICHA' | 'TRAY' | 'SINGLE_INPUT'
@@ -740,6 +742,12 @@
     const curDest = $('papDestinoSelect').value || (state.papeletaFormDraft && state.papeletaFormDraft.usuarioDestino) || '';
     $('papDestinoSelect').innerHTML = usrOpts;
     if (curDest) $('papDestinoSelect').value = curDest;
+
+    if ($('epDestSelect')) {
+      const curEpDest = $('epDestSelect').value;
+      $('epDestSelect').innerHTML = usrOpts;
+      if (curEpDest) $('epDestSelect').value = curEpDest;
+    }
   }
 
   /* ==================== ESCÁNER MODAL UNIVERSAL ==================== */
@@ -1591,6 +1599,7 @@
         papeletas: payload
       });
       state.tray = [];
+      if ($('papObservacion')) $('papObservacion').value = '';
       saveTrayStorage(true);
       await pushCloudDraft(true);
       toast('Se generaron ' + res.cantidadPapeletas + ' papeleta(s) (PENDIENTE DE FIRMA).', 'ok');
@@ -1639,7 +1648,8 @@
         '<div class="asset-actions">' +
           '<button type="button" class="btn btn-ghost btn-sm" onclick="window._printPap(\'' + esc(p.nroPapeleta) + '\')">Imprimir Anexo 01</button>' +
           (p.estadoPapeleta === 'PENDIENTE_FIRMA'
-            ? '<button type="button" class="btn btn-ok btn-sm" onclick="window._openRegModal(\'' + esc(p.nroPapeleta) + '\')">Subir PDF Firmado</button>' +
+            ? '<button type="button" class="btn btn-primary btn-sm" onclick="window._openEditPapModal(\'' + esc(p.nroPapeleta) + '\')">Editar</button>' +
+              '<button type="button" class="btn btn-ok btn-sm" onclick="window._openRegModal(\'' + esc(p.nroPapeleta) + '\')">Subir PDF Firmado</button>' +
               '<button type="button" class="btn btn-err btn-sm" onclick="window._anularPap(\'' + esc(p.nroPapeleta) + '\')">Anular</button>'
             : '') +
           (p.urlPdfFirmadoDrive ? '<a class="btn btn-primary btn-sm" target="_blank" rel="noopener" href="' + esc(p.urlPdfFirmadoDrive) + '">Ver PDF Firmado</a>' : '') +
@@ -1683,6 +1693,164 @@
       $('regularizarModal').classList.add('hidden');
       toast('Papeleta ' + res.nroPapeleta + ' regularizada (' + res.bienesActualizados + ' bienes actualizados).', 'ok');
       await syncWithServer(true);
+    } catch (err) {
+      toast('Error: ' + err.message, 'err');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function openEditPapModal(nroPapeleta) {
+    const pap = InventoryDB.cache.papeletas.find(function (p) { return p.nroPapeleta === nroPapeleta; });
+    if (!pap) return;
+    if (pap.estadoPapeleta !== 'PENDIENTE_FIRMA') {
+      toast('Esta papeleta ya está cerrada y no puede editarse.', 'warn');
+      return;
+    }
+    state.activeEditPapeleta = pap.nroPapeleta;
+    state.editPapItems = (pap.items || []).map(function (it) {
+      return {
+        codigoSbn: it.codigoSbn,
+        descripcionSbn: it.descripcionSbn,
+        detalleAnexo01: it.detalleAnexo01 || '',
+        estadoUnac: it.estadoUnac || 'R'
+      };
+    });
+
+    $('editPapModalTitle').textContent = 'Editar Papeleta ' + pap.nroPapeleta;
+    $('epFecha').value = pap.fechaEmision || todayIso();
+    $('epTipo').value = pap.tipo || 'DESPLAZAMIENTO INTERNO';
+    $('epMotivo').value = pap.motivo || 'REASIGNACION';
+    $('epNroReg').value = pap.nroRegPatrimonio || '';
+    $('epDocAutoriza').value = pap.docAutoriza || '';
+    $('epObservacion').value = pap.observacion || '';
+
+    $('epRespOrig').value = pap.responsableOrigen || '';
+    $('epDniOrig').value = pap.dniOrigen || '';
+    $('epCorreoOrig').value = pap.correoOrigen || '';
+    $('epOfiOrig').value = pap.oficinaOrigen || '';
+    $('epSedeOrig').value = pap.sedeOrigen || InventoryDB.cache.config.localSedeDefecto || '';
+
+    $('epDestSelect').value = pap.usuarioDestino || '';
+    $('epUsrDest').value = pap.usuarioDestino || '';
+    $('epDniDest').value = pap.dniDestino || '';
+    $('epDirDest').value = pap.direccionDestino || '';
+    $('epOfiDest').value = pap.oficinaDestino || '';
+    $('epSedeDest').value = pap.sedeDestino || InventoryDB.cache.config.localSedeDefecto || '';
+
+    $('epAddCodeInput').value = '';
+    renderEditPapItems();
+    $('editPapModal').classList.remove('hidden');
+  }
+
+  function renderEditPapItems() {
+    const items = state.editPapItems || [];
+    $('epItemsCount').textContent = items.length;
+    $('epAddRowBox').classList.toggle('hidden', items.length >= 7);
+
+    if (!items.length) {
+      $('epItemsContainer').innerHTML = '<div class="alert alert-warn">Agrega al menos 1 bien a la papeleta.</div>';
+      return;
+    }
+
+    $('epItemsContainer').innerHTML = items.map(function (it, idx) {
+      return '<div class="asset-card">' +
+        '<div class="asset-main">' +
+          '<div class="asset-code">#' + (idx + 1) + ' · ' + esc(it.codigoSbn) + '</div>' +
+          '<div class="asset-desc">' + esc(it.descripcionSbn) + '</div>' +
+          '<input type="text" class="form-control" style="min-height:34px;font-size:0.8rem;margin-top:6px;" value="' + esc(it.detalleAnexo01) + '" placeholder="Marca / Modelo / Serie / Otros" oninput="window._epSetDetalle(' + idx + ', this.value)">' +
+        '</div>' +
+        '<div class="asset-actions">' +
+          '<select class="form-control" style="min-height:34px;width:76px;padding:4px 6px;" onchange="window._epSetEstado(' + idx + ', this.value)">' +
+            ['N','B','R','M','X','Y'].map(function (c) {
+              return '<option value="' + c + '"' + (it.estadoUnac === c ? ' selected' : '') + '>' + c + '</option>';
+            }).join('') +
+          '</select>' +
+          (items.length > 1 ? '<button type="button" class="btn btn-err btn-sm" onclick="window._epRemoveItem(' + idx + ')">Quitar</button>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function addBienToEditPap(rawCode) {
+    if (state.editPapItems.length >= 7) {
+      toast('El Anexo N° 01 admite máximo 7 ítems por papeleta.', 'warn');
+      return;
+    }
+    const found = InventoryDB.findBienByCode(rawCode);
+    if (!found) {
+      toast('Código "' + rawCode + '" no encontrado en el inventario.', 'err');
+      return;
+    }
+    const b = found.bien;
+    if (state.editPapItems.some(function (it) { return norm(it.codigoSbn) === norm(b.codigoSbn); })) {
+      toast('El bien ' + b.codigoSbn + ' ya está en esta papeleta.', 'warn');
+      return;
+    }
+    if (b.nroPapeletaEnTramite && norm(b.nroPapeletaEnTramite) !== norm(state.activeEditPapeleta)) {
+      toast('El bien ' + b.codigoSbn + ' ya está en trámite en ' + b.nroPapeletaEnTramite + '.', 'warn');
+      return;
+    }
+    const defEst = $('epMotivo').value === 'PARA BAJA' ? 'X' : (b.estadoUnac || 'R');
+    state.editPapItems.push({
+      codigoSbn: b.codigoSbn,
+      descripcionSbn: b.descripcionSbn,
+      detalleAnexo01: buildDetalleAnexo(b),
+      estadoUnac: defEst
+    });
+    renderEditPapItems();
+    toast('Bien agregado: ' + b.codigoSbn, 'ok');
+  }
+
+  async function saveEditPapeleta(andPrint) {
+    if (!state.activeEditPapeleta) return;
+    if (!state.editPapItems.length) {
+      toast('La papeleta debe tener al menos 1 bien.', 'warn');
+      return;
+    }
+    if (!$('epUsrDest').value.trim()) {
+      toast('Indica el Usuario Destino.', 'warn');
+      return;
+    }
+
+    setLoading(true, 'Guardando cambios en ' + state.activeEditPapeleta + '...');
+    try {
+      const res = await window.callApi('actualizarPapeletaPendiente', {
+        password: state.password,
+        operador: state.operador,
+        nroPapeleta: state.activeEditPapeleta,
+        datos: {
+          nroRegPatrimonio: $('epNroReg').value.trim(),
+          fechaEmision: $('epFecha').value || todayIso(),
+          tipo: $('epTipo').value,
+          motivo: $('epMotivo').value,
+          docAutoriza: $('epDocAutoriza').value.trim(),
+          observacion: $('epObservacion').value.trim(),
+          responsableOrigen: $('epRespOrig').value.trim(),
+          dniOrigen: $('epDniOrig').value.trim(),
+          correoOrigen: $('epCorreoOrig').value.trim(),
+          oficinaOrigen: $('epOfiOrig').value.trim(),
+          sedeOrigen: $('epSedeOrig').value.trim(),
+          usuarioDestino: $('epUsrDest').value.trim(),
+          dniDestino: $('epDniDest').value.trim(),
+          direccionDestino: $('epDirDest').value.trim(),
+          oficinaDestino: $('epOfiDest').value.trim(),
+          sedeDestino: $('epSedeDest').value.trim(),
+          items: state.editPapItems.map(function (it) {
+            return {
+              codigoSbn: it.codigoSbn,
+              estadoUnac: it.estadoUnac || 'R',
+              detalleAnexo01: it.detalleAnexo01 || ''
+            };
+          })
+        }
+      });
+      $('editPapModal').classList.add('hidden');
+      toast('Papeleta ' + res.nroPapeleta + ' actualizada correctamente.', 'ok');
+      await syncWithServer(true);
+      if (andPrint && res.papeleta) {
+        Anexo01Printer.printPapeletas([res.papeleta]);
+      }
     } catch (err) {
       toast('Error: ' + err.message, 'err');
     } finally {
@@ -1967,6 +2135,18 @@
     if (p) Anexo01Printer.printPapeletas([p]);
   };
   window._openRegModal = openRegularizarModal;
+  window._openEditPapModal = openEditPapModal;
+  window._epSetEstado = function (idx, val) {
+    if (state.editPapItems[idx]) state.editPapItems[idx].estadoUnac = val;
+  };
+  window._epSetDetalle = function (idx, val) {
+    if (state.editPapItems[idx]) state.editPapItems[idx].detalleAnexo01 = val;
+  };
+  window._epRemoveItem = function (idx) {
+    if (state.editPapItems.length <= 1) return;
+    state.editPapItems.splice(idx, 1);
+    renderEditPapItems();
+  };
   window._anularPap = async function (nro) {
     const motivo = prompt('¿Seguro que deseas ANULAR la papeleta ' + nro + '? Se liberarán sus bienes.\nMotivo (opcional):');
     if (motivo === null) return;
@@ -2362,6 +2542,33 @@
     $('btnCloseReg').addEventListener('click', function () { $('regularizarModal').classList.add('hidden'); });
     $('btnConfirmRegularizar').addEventListener('click', confirmRegularizar);
 
+    // Modal Editar Papeleta (PENDIENTE_FIRMA)
+    $('btnCloseEditPap').addEventListener('click', function () { $('editPapModal').classList.add('hidden'); });
+    $('epDestSelect').addEventListener('change', function () {
+      const u = findUserByName($('epDestSelect').value);
+      if (u) {
+        $('epUsrDest').value = u.apellidosNombres || '';
+        $('epDniDest').value = u.dni || '';
+        $('epDirDest').value = u.direccion || '';
+        $('epOfiDest').value = u.unidadOficina || '';
+        $('epSedeDest').value = u.localSede || InventoryDB.cache.config.localSedeDefecto || '';
+      }
+    });
+    $('btnEpAddBien').addEventListener('click', function () {
+      const code = $('epAddCodeInput').value.trim();
+      if (!code) return;
+      addBienToEditPap(code);
+      $('epAddCodeInput').value = '';
+    });
+    $('epAddCodeInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('btnEpAddBien').click(); });
+    $('btnEpScanBien').addEventListener('click', function () {
+      openScanner('SINGLE_INPUT', 'Escanear Bien para Agregar a Papeleta', function (code) {
+        addBienToEditPap(code);
+      });
+    });
+    $('btnSaveEditPap').addEventListener('click', function () { saveEditPapeleta(false); });
+    $('btnSavePrintEditPap').addEventListener('click', function () { saveEditPapeleta(true); });
+
     // Módulo 6: Directorio
     document.querySelectorAll('#dirTabs .filter-pill').forEach(function (p) {
       p.addEventListener('click', function () {
@@ -2452,7 +2659,7 @@
 
   // Arranque
   document.addEventListener('DOMContentLoaded', async function () {
-    const ver = 'v' + ((window.APP_CONFIG && window.APP_CONFIG.APP_VERSION) || '1.4');
+    const ver = 'v' + ((window.APP_CONFIG && window.APP_CONFIG.APP_VERSION) || '1.5');
     if ($('loginVersionChip')) $('loginVersionChip').textContent = ver;
     if ($('topbarVersionChip')) $('topbarVersionChip').textContent = ver;
     document.title = 'Inventario OTI — FCS UNAC ' + ver;

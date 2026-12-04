@@ -25,7 +25,15 @@
     return '<span class="chk">' + (checked ? 'X' : '&nbsp;') + '</span>';
   }
 
-  function renderPageHtml(pap, pageIndex, totalPages) {
+  function getUnacLogoUrl() {
+    try {
+      return new URL('logounac_2026-fb.png', window.location.href).href;
+    } catch (e) {
+      return 'logounac_2026-fb.png';
+    }
+  }
+
+  function renderPageHtml(pap, pageIndex, totalPages, logoUrl) {
     const tipo = String(pap.tipo || '').toUpperCase();
     const motivo = String(pap.motivo || '').toUpperCase();
     const items = Array.isArray(pap.items) ? pap.items : [];
@@ -43,21 +51,14 @@
         '</tr>';
     }
 
-    const obsExtra = [];
-    if (pap.observacion) obsExtra.push(pap.observacion);
-    if (pap.nroPapeleta) obsExtra.push('Ref. OTI-FCS: ' + pap.nroPapeleta);
-    const obsTexto = obsExtra.join(' — ');
+    // Respetar estrictamente la Observación: si quedó en blanco, se imprime en blanco.
+    const obsTexto = String(pap.observacion || '').trim();
 
     return (
       '<div class="sheet">' +
         '<div class="hdr">' +
           '<div class="hdr-crest">' +
-            '<svg viewBox="0 0 64 64" width="54" height="54" aria-hidden="true">' +
-              '<circle cx="32" cy="32" r="29" fill="#0d4a7a" stroke="#1e3a5f" stroke-width="2.5"/>' +
-              '<circle cx="32" cy="32" r="23" fill="#ffffff" stroke="#c9a227" stroke-width="1.8"/>' +
-              '<text x="32" y="29" text-anchor="middle" font-family="Georgia,serif" font-size="11" font-weight="bold" fill="#0d4a7a">UNAC</text>' +
-              '<text x="32" y="42" text-anchor="middle" font-family="Arial,sans-serif" font-size="8" font-weight="bold" fill="#8b6914">1966</text>' +
-            '</svg>' +
+            '<img class="hdr-logo" src="' + esc(logoUrl) + '" alt="Universidad Nacional del Callao" onerror="this.style.display=\'none\'">' +
           '</div>' +
           '<div class="hdr-title">' +
             '<div class="uni">Universidad Nacional del Callao</div>' +
@@ -173,9 +174,10 @@
     const lista = Array.isArray(papeletasList) ? papeletasList : [papeletasList];
     if (!lista.length) return;
 
+    const logoUrl = getUnacLogoUrl();
     let pagesHtml = '';
     for (let i = 0; i < lista.length; i++) {
-      pagesHtml += renderPageHtml(lista[i], i, lista.length);
+      pagesHtml += renderPageHtml(lista[i], i, lista.length, logoUrl);
     }
 
     const docTitle = lista.length === 1
@@ -198,7 +200,8 @@
         '.sheet { width: 210mm; min-height: 277mm; margin: 12px auto; padding: 10mm 12mm; background: #fff; box-shadow: 0 4px 20px rgba(0,0,0,0.18); page-break-after: always; display: flex; flex-direction: column; }' +
         '.sheet:last-child { page-break-after: auto; }' +
         '.hdr { display: flex; align-items: center; gap: 10px; }' +
-        '.hdr-crest { flex-shrink: 0; }' +
+        '.hdr-crest { flex-shrink: 0; width: 62px; display: flex; align-items: center; justify-content: center; }' +
+        '.hdr-logo { height: 66px; width: auto; max-width: 60px; display: block; object-fit: contain; }' +
         '.hdr-title { flex: 1; text-align: center; }' +
         '.hdr-title .uni { font-size: 20pt; font-weight: bold; color: #1b6091; line-height: 1.05; }' +
         '.hdr-title .ufgp { font-size: 11.5pt; color: #2b5c82; letter-spacing: 0.4px; margin-top: 2px; }' +
@@ -243,7 +246,7 @@
         '.footer { margin-top: auto; padding-top: 10px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 8pt; color: #334155; font-family: Arial, sans-serif; }' +
         '.footer-right { font-weight: bold; white-space: nowrap; }' +
         '@media print {' +
-          'body { background: #fff; }' +
+          'body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }' +
           '.toolbar { display: none !important; }' +
           '.sheet { width: auto; min-height: 274mm; margin: 0; padding: 0; box-shadow: none; }' +
         '}' +

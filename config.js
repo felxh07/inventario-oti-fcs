@@ -3,7 +3,7 @@
  * Sistema de Inventario de Equipos Informáticos — OTI (FCS - UNAC)
  */
 window.APP_CONFIG = {
-  APP_VERSION: '1.2',
+  APP_VERSION: '1.4',
   API_URL: 'https://script.google.com/macros/s/AKfycbykuA6HIwyN-rUQNwGXn67r4bl9dibkn-l_aQGLk5gH_OEQMz7devCymRX3TCUh7Vi0Ag/exec'
 };
 

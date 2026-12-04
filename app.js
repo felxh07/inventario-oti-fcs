@@ -4,19 +4,25 @@
  */
 (function () {
   const SESSION_KEY = 'oti_inv_session_v1';
+  const PERSIST_SESSION_KEY = 'oti_inv_session_persist_v1';
   const TRAY_KEY = 'oti_inv_tray_v1';
+  const DRAFT_KEY_PREFIX = 'oti_inv_draft_v1_';
   const OP_KEY = 'oti_inv_last_op_v1';
 
   const state = {
     password: '',
     operador: '',
+    rememberSession: true,
     activeTab: 'verificar',
     verifSubTab: 'faltantes',
     invFilter: 'ALL',
     papFilter: 'PENDIENTE_FIRMA',
     dirTab: 'usuarios',
     tray: [], // [{ codigoSbn, estadoUnac }]
+    papeletaFormDraft: {},
+    ingresoCabeceraDraft: {},
     ingresoRows: [], // [{ uid, descripcionSbn, categoriaTi, isNewDesc, marca, modelo, serie, detalleTecnico, estadoUnac, codigoSbn }]
+    verifOficinaDraft: '',
     activeFichaSbn: '',
     activeRegPapeleta: '',
     userModalCallback: null,
@@ -24,7 +30,20 @@
     scannerMode: null, // 'VERIF' | 'FICHA' | 'TRAY' | 'SINGLE_INPUT'
     scannerTargetCallback: null,
     flushTimer: null,
-    syncing: false
+    draftPushTimer: null,
+    draftPushing: false,
+    draftPulling: false,
+    syncing: false,
+    operadoresActivos: [],
+    draftMeta: {
+      ambTs: 0, ambDevice: '',
+      papTs: 0, papDevice: '',
+      ingTs: 0, ingDevice: '',
+      pendingAmb: false, pendingPap: false, pendingIng: false,
+      forceAmb: false, forcePap: false, forceIng: false,
+      cloudStatus: 'idle',
+      lastCloudPullAt: 0
+    }
   };
 
   /* ==================== UTILIDADES ==================== */
@@ -39,6 +58,30 @@
   }
 
   function norm(v) { return String(v || '').trim().toUpperCase(); }
+
+  function normOperador(v) {
+    return String(v || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+  }
+
+  function getDeviceLabel() {
+    const ua = navigator.userAgent || '';
+    if (/Android/i.test(ua)) return 'Celular Android';
+    if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone / iPad';
+    if (/Mobile/i.test(ua)) return 'Celular';
+    return 'PC / Escritorio';
+  }
+
+  function formatTimeShort(tsMs) {
+    if (!tsMs) return '';
+    try {
+      const d = new Date(tsMs);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    } catch (e) { return ''; }
+  }
 
   function todayIso() {
     const d = new Date();
@@ -98,16 +141,428 @@
     return InventoryDB.cache.usuarios.find(function (u) { return norm(u.apellidosNombres) === k; }) || null;
   }
 
-  function saveTrayStorage() {
-    try { localStorage.setItem(TRAY_KEY, JSON.stringify(state.tray)); } catch (e) {}
-    updateBadges();
+  function getDraftStorageKey() {
+    return DRAFT_KEY_PREFIX + (normOperador(state.operador) || 'DEFAULT');
   }
 
-  function loadTrayStorage() {
+  function capturePapeletaFormFromDom() {
+    state.papeletaFormDraft = {
+      fechaEmision: $('papFecha') ? $('papFecha').value : '',
+      tipo: $('papTipo') ? $('papTipo').value : 'DESPLAZAMIENTO INTERNO',
+      motivo: $('papMotivo') ? $('papMotivo').value : 'REASIGNACION',
+      docAutoriza: $('papDocAutoriza') ? $('papDocAutoriza').value : '',
+      observacion: $('papObservacion') ? $('papObservacion').value : '',
+      usuarioDestino: $('papDestinoSelect') ? $('papDestinoSelect').value : '',
+      dniDestino: $('papDestDni') ? $('papDestDni').value : '',
+      direccionDestino: $('papDestDir') ? $('papDestDir').value : '',
+      oficinaDestino: $('papDestOfi') ? $('papDestOfi').value : '',
+      sedeDestino: $('papDestSede') ? $('papDestSede').value : '',
+      splitByCat: $('papSplitByCat') ? Boolean($('papSplitByCat').checked) : false
+    };
+    return state.papeletaFormDraft;
+  }
+
+  function applyPapeletaFormToDom(form) {
+    if (!form || typeof form !== 'object') return;
+    state.papeletaFormDraft = Object.assign({}, form);
+    if (form.fechaEmision && $('papFecha')) $('papFecha').value = form.fechaEmision;
+    if (form.tipo && $('papTipo')) $('papTipo').value = form.tipo;
+    if (form.motivo && $('papMotivo')) $('papMotivo').value = form.motivo;
+    if ($('papDocAutoriza')) $('papDocAutoriza').value = form.docAutoriza || '';
+    if ($('papObservacion')) $('papObservacion').value = form.observacion || '';
+    if ($('papDestinoSelect') && form.usuarioDestino !== undefined) $('papDestinoSelect').value = form.usuarioDestino || '';
+    if ($('papDestDni')) $('papDestDni').value = form.dniDestino || '';
+    if ($('papDestDir')) $('papDestDir').value = form.direccionDestino || '';
+    if ($('papDestOfi')) $('papDestOfi').value = form.oficinaDestino || '';
+    if ($('papDestSede') && form.sedeDestino) $('papDestSede').value = form.sedeDestino;
+    if ($('papSplitByCat')) $('papSplitByCat').checked = Boolean(form.splitByCat);
+  }
+
+  function captureIngresoCabeceraFromDom() {
+    state.ingresoCabeceraDraft = {
+      fechaIngreso: $('ingFecha') ? $('ingFecha').value : '',
+      proveedor: $('ingProveedor') ? $('ingProveedor').value : '',
+      nroOrdenCompra: $('ingOrdenCompra') ? $('ingOrdenCompra').value : '',
+      nroExpedienteSgd: $('ingExpedienteSgd') ? $('ingExpedienteSgd').value : '',
+      usuarioCargo: $('ingUsuarioSelect') ? $('ingUsuarioSelect').value : '',
+      oficinaInicial: $('ingOficinaSelect') ? $('ingOficinaSelect').value : '',
+      observacion: $('ingObservacion') ? $('ingObservacion').value : ''
+    };
+    return state.ingresoCabeceraDraft;
+  }
+
+  function applyIngresoCabeceraToDom(cab) {
+    if (!cab || typeof cab !== 'object') return;
+    state.ingresoCabeceraDraft = Object.assign({}, cab);
+    if ($('ingFecha') && cab.fechaIngreso) $('ingFecha').value = cab.fechaIngreso;
+    if ($('ingProveedor')) $('ingProveedor').value = cab.proveedor || '';
+    if ($('ingOrdenCompra')) $('ingOrdenCompra').value = cab.nroOrdenCompra || '';
+    if ($('ingExpedienteSgd')) $('ingExpedienteSgd').value = cab.nroExpedienteSgd || '';
+    if ($('ingUsuarioSelect') && cab.usuarioCargo !== undefined) $('ingUsuarioSelect').value = cab.usuarioCargo || '';
+    if ($('ingOficinaSelect') && cab.oficinaInicial !== undefined) $('ingOficinaSelect').value = cab.oficinaInicial || '';
+    if ($('ingObservacion')) $('ingObservacion').value = cab.observacion || '';
+  }
+
+  function applyVerifOficinaToDom(oficina) {
+    state.verifOficinaDraft = oficina || '';
+    if ($('verifOficinaSelect')) $('verifOficinaSelect').value = state.verifOficinaDraft;
+    if ($('verifOficinaSearch')) $('verifOficinaSearch').value = state.verifOficinaDraft;
+    if ($('btnClearVerifOfi')) $('btnClearVerifOfi').classList.toggle('hidden', !state.verifOficinaDraft);
+  }
+
+  function saveLocalDraftStorage() {
+    const opKey = normOperador(state.operador) || 'DEFAULT';
+    const doc = {
+      operadorKey: opKey,
+      operadorNombre: state.operador || '',
+      ambienteVerificacion: {
+        oficina: state.verifOficinaDraft || '',
+        updatedAtMs: state.draftMeta.ambTs || 0,
+        dispositivo: state.draftMeta.ambDevice || ''
+      },
+      bandejaPapeleta: {
+        items: state.tray || [],
+        form: state.papeletaFormDraft || {},
+        updatedAtMs: state.draftMeta.papTs || 0,
+        dispositivo: state.draftMeta.papDevice || ''
+      },
+      borradorIngreso: {
+        cabecera: state.ingresoCabeceraDraft || {},
+        rows: state.ingresoRows || [],
+        updatedAtMs: state.draftMeta.ingTs || 0,
+        dispositivo: state.draftMeta.ingDevice || ''
+      },
+      pending: {
+        amb: Boolean(state.draftMeta.pendingAmb),
+        pap: Boolean(state.draftMeta.pendingPap),
+        ing: Boolean(state.draftMeta.pendingIng)
+      }
+    };
+    InventoryDB.saveBorrador(doc).catch(function () {});
+    updateBadges();
+    updateCloudDraftBars();
+  }
+
+  async function loadLocalDraftStorage() {
+    const opKey = normOperador(state.operador) || 'DEFAULT';
+    let loaded = null;
     try {
-      const raw = localStorage.getItem(TRAY_KEY);
-      if (raw) state.tray = JSON.parse(raw) || [];
-    } catch (e) { state.tray = []; }
+      loaded = await InventoryDB.getBorrador(opKey);
+    } catch (e) { loaded = null; }
+
+    // Migración única y silenciosa si existía un borrador previo en localStorage (v1.2 / v1.3)
+    if (!loaded) {
+      try {
+        const rawLegacyDraft = localStorage.getItem(getDraftStorageKey());
+        if (rawLegacyDraft) {
+          loaded = JSON.parse(rawLegacyDraft);
+          localStorage.removeItem(getDraftStorageKey());
+        } else {
+          const legacyTray = localStorage.getItem(TRAY_KEY);
+          if (legacyTray) {
+            const arr = JSON.parse(legacyTray);
+            if (Array.isArray(arr) && arr.length) {
+              loaded = {
+                bandejaPapeleta: { items: arr, form: {}, updatedAtMs: Date.now(), dispositivo: getDeviceLabel() },
+                pending: { pap: true }
+              };
+            }
+            localStorage.removeItem(TRAY_KEY);
+          }
+        }
+      } catch (e) {}
+    }
+
+    if (loaded && typeof loaded === 'object') {
+      const amb = loaded.ambienteVerificacion || {};
+      const pap = loaded.bandejaPapeleta || {};
+      const ing = loaded.borradorIngreso || {};
+      const pend = loaded.pending || {};
+
+      state.verifOficinaDraft = amb.oficina || '';
+      state.draftMeta.ambTs = parseInt(amb.updatedAtMs, 10) || 0;
+      state.draftMeta.ambDevice = amb.dispositivo || '';
+
+      state.tray = Array.isArray(pap.items) ? pap.items : [];
+      state.papeletaFormDraft = (pap.form && typeof pap.form === 'object') ? pap.form : {};
+      state.draftMeta.papTs = parseInt(pap.updatedAtMs, 10) || 0;
+      state.draftMeta.papDevice = pap.dispositivo || '';
+
+      state.ingresoCabeceraDraft = (ing.cabecera && typeof ing.cabecera === 'object') ? ing.cabecera : {};
+      state.ingresoRows = Array.isArray(ing.rows) && ing.rows.length ? ing.rows : [];
+      state.draftMeta.ingTs = parseInt(ing.updatedAtMs, 10) || 0;
+      state.draftMeta.ingDevice = ing.dispositivo || '';
+
+      state.draftMeta.pendingAmb = Boolean(pend.amb);
+      state.draftMeta.pendingPap = Boolean(pend.pap);
+      state.draftMeta.pendingIng = Boolean(pend.ing);
+      saveLocalDraftStorage();
+    } else {
+      state.tray = [];
+      state.papeletaFormDraft = {};
+      state.ingresoCabeceraDraft = {};
+      state.ingresoRows = [];
+      state.verifOficinaDraft = '';
+      state.draftMeta.ambTs = 0;
+      state.draftMeta.papTs = 0;
+      state.draftMeta.ingTs = 0;
+      state.draftMeta.pendingAmb = false;
+      state.draftMeta.pendingPap = false;
+      state.draftMeta.pendingIng = false;
+    }
+
+    applyVerifOficinaToDom(state.verifOficinaDraft);
+    applyPapeletaFormToDom(state.papeletaFormDraft);
+    applyIngresoCabeceraToDom(state.ingresoCabeceraDraft);
+    updateBadges();
+    updateCloudDraftBars();
+  }
+
+  function saveTrayStorage(forceCloud) {
+    capturePapeletaFormFromDom();
+    markDraftDirty('pap', Boolean(forceCloud));
+  }
+
+  function markDraftDirty(section, forceCloud) {
+    const now = Date.now();
+    const disp = getDeviceLabel();
+    if (section === 'amb') {
+      state.draftMeta.ambTs = now;
+      state.draftMeta.ambDevice = disp;
+      state.draftMeta.pendingAmb = true;
+      if (forceCloud) state.draftMeta.forceAmb = true;
+    } else if (section === 'pap') {
+      state.draftMeta.papTs = now;
+      state.draftMeta.papDevice = disp;
+      state.draftMeta.pendingPap = true;
+      if (forceCloud) state.draftMeta.forcePap = true;
+    } else if (section === 'ing') {
+      state.draftMeta.ingTs = now;
+      state.draftMeta.ingDevice = disp;
+      state.draftMeta.pendingIng = true;
+      if (forceCloud) state.draftMeta.forceIng = true;
+    }
+    state.draftMeta.cloudStatus = navigator.onLine ? 'saving' : 'offline';
+    saveLocalDraftStorage();
+    scheduleDraftPush(forceCloud ? 80 : 900);
+  }
+
+  function updateCloudDraftBars() {
+    const st = state.draftMeta.cloudStatus;
+    const papBar = $('trayCloudBar');
+    const papLbl = $('trayCloudStatus');
+    const ingBar = $('ingCloudBar');
+    const ingLbl = $('ingCloudStatus');
+
+    const opName = state.operador || 'Operador';
+    if (papBar && papLbl) {
+      papBar.classList.remove('saving', 'synced');
+      if (state.draftMeta.pendingPap && !navigator.onLine) {
+        papBar.classList.add('saving');
+        papLbl.textContent = '📴 Sin red: ' + state.tray.length + ' bien(es) guardados en IndexedDB (se subirán al volver la red).';
+      } else if (state.draftMeta.pendingPap || st === 'saving') {
+        papBar.classList.add('saving');
+        papLbl.textContent = '⏳ Guardando bandeja de ' + opName + ' en la nube...';
+      } else if (state.draftMeta.papTs > 0) {
+        papBar.classList.add('synced');
+        papLbl.textContent = '☁️ Sesión sincronizada (' + opName + ') · ' + state.tray.length + ' bien(es) · Último cambio: ' +
+          (state.draftMeta.papDevice || 'Nube') + (state.draftMeta.papTs ? ' (' + formatTimeShort(state.draftMeta.papTs) + ')' : '');
+      } else {
+        papLbl.textContent = '☁️ Bandeja sincronizada para ' + opName + ' (escanea en celular → imprime en PC).';
+      }
+    }
+
+    if (ingBar && ingLbl) {
+      ingBar.classList.remove('saving', 'synced');
+      const validRows = state.ingresoRows.filter(function (r) { return r && (r.descripcionSbn || r.serie || r.marca); }).length;
+      if (state.draftMeta.pendingIng && !navigator.onLine) {
+        ingBar.classList.add('saving');
+        ingLbl.textContent = '📴 Sin red: borrador guardado en IndexedDB (' + validRows + ' bien(es)).';
+      } else if (state.draftMeta.pendingIng || st === 'saving') {
+        ingBar.classList.add('saving');
+        ingLbl.textContent = '⏳ Guardando borrador de ingreso de ' + opName + ' en la nube...';
+      } else if (state.draftMeta.ingTs > 0) {
+        ingBar.classList.add('synced');
+        ingLbl.textContent = '☁️ Borrador sincronizado (' + opName + ') · ' + validRows + ' bien(es) · Último cambio: ' +
+          (state.draftMeta.ingDevice || 'Nube') + (state.draftMeta.ingTs ? ' (' + formatTimeShort(state.draftMeta.ingTs) + ')' : '');
+      } else {
+        ingLbl.textContent = '☁️ Borrador sincronizado para ' + opName + ' (escanea series en celular → adjunta PDF en PC).';
+      }
+    }
+  }
+
+  function scheduleDraftPush(delayMs) {
+    clearTimeout(state.draftPushTimer);
+    state.draftPushTimer = setTimeout(function () { pushCloudDraft(true); }, delayMs || 900);
+  }
+
+  async function pushCloudDraft(silent) {
+    if (state.draftPushing || !state.password || !state.operador) return;
+    const anyPending = state.draftMeta.pendingAmb || state.draftMeta.pendingPap || state.draftMeta.pendingIng;
+    if (!anyPending) return;
+    if (!navigator.onLine) {
+      state.draftMeta.cloudStatus = 'offline';
+      updateCloudDraftBars();
+      return;
+    }
+
+    state.draftPushing = true;
+    state.draftMeta.cloudStatus = 'saving';
+    updateCloudDraftBars();
+
+    const snapAmbTs = state.draftMeta.ambTs;
+    const snapPapTs = state.draftMeta.papTs;
+    const snapIngTs = state.draftMeta.ingTs;
+
+    const datos = { tabActiva: state.activeTab };
+    if (state.draftMeta.pendingAmb) {
+      datos.ambienteVerificacion = {
+        oficina: state.verifOficinaDraft || '',
+        updatedAtMs: snapAmbTs || Date.now(),
+        forzar: Boolean(state.draftMeta.forceAmb)
+      };
+    }
+    if (state.draftMeta.pendingPap) {
+      datos.bandejaPapeleta = {
+        items: state.tray || [],
+        form: state.papeletaFormDraft || {},
+        updatedAtMs: snapPapTs || Date.now(),
+        forzar: Boolean(state.draftMeta.forcePap)
+      };
+    }
+    if (state.draftMeta.pendingIng) {
+      datos.borradorIngreso = {
+        cabecera: state.ingresoCabeceraDraft || {},
+        rows: state.ingresoRows || [],
+        updatedAtMs: snapIngTs || Date.now(),
+        forzar: Boolean(state.draftMeta.forceIng)
+      };
+    }
+
+    try {
+      const res = await window.callApi('guardarBorradorOperador', {
+        password: state.password,
+        operador: state.operador,
+        dispositivo: getDeviceLabel(),
+        datos: datos
+      });
+      if (state.draftMeta.ambTs === snapAmbTs) { state.draftMeta.pendingAmb = false; state.draftMeta.forceAmb = false; }
+      if (state.draftMeta.papTs === snapPapTs) { state.draftMeta.pendingPap = false; state.draftMeta.forcePap = false; }
+      if (state.draftMeta.ingTs === snapIngTs) { state.draftMeta.pendingIng = false; state.draftMeta.forceIng = false; }
+      state.draftMeta.cloudStatus = 'synced';
+      state.draftMeta.lastCloudPullAt = Date.now();
+      if (res && res.borrador) {
+        applyCloudDraft(res.borrador, false);
+      } else {
+        saveLocalDraftStorage();
+      }
+    } catch (err) {
+      state.draftMeta.cloudStatus = 'error';
+      updateCloudDraftBars();
+      if (!silent) toast('No se pudo subir borrador a la nube: ' + err.message, 'warn');
+    } finally {
+      state.draftPushing = false;
+      // Si hubo ediciones mientras subía, programar nuevo envío
+      if (state.draftMeta.pendingAmb || state.draftMeta.pendingPap || state.draftMeta.pendingIng) {
+        scheduleDraftPush(900);
+      }
+    }
+  }
+
+  function applyCloudDraft(borrador, notifyUser) {
+    if (!borrador || typeof borrador !== 'object') return false;
+    let changedAny = false;
+    const changesMsg = [];
+
+    // 1. Ambiente de Verificación
+    const cAmb = borrador.ambienteVerificacion || {};
+    const cAmbTs = parseInt(cAmb.updatedAtMs, 10) || 0;
+    if (cAmbTs > (state.draftMeta.ambTs || 0) && !state.draftMeta.pendingAmb) {
+      state.draftMeta.ambTs = cAmbTs;
+      state.draftMeta.ambDevice = cAmb.dispositivo || borrador.dispositivo || '';
+      applyVerifOficinaToDom(cAmb.oficina || '');
+      changedAny = true;
+      if (cAmb.oficina) changesMsg.push('Ambiente: ' + cAmb.oficina);
+    }
+
+    // 2. Bandeja de Papeleta
+    const cPap = borrador.bandejaPapeleta || {};
+    const cPapTs = parseInt(cPap.updatedAtMs, 10) || 0;
+    if (cPapTs > (state.draftMeta.papTs || 0) && !state.draftMeta.pendingPap) {
+      const prevCount = state.tray.length;
+      state.tray = Array.isArray(cPap.items) ? cPap.items : [];
+      state.draftMeta.papTs = cPapTs;
+      state.draftMeta.papDevice = cPap.dispositivo || borrador.dispositivo || '';
+      applyPapeletaFormToDom(cPap.form || {});
+      changedAny = true;
+      if (state.tray.length !== prevCount || state.tray.length > 0) {
+        changesMsg.push('Papeleta: ' + state.tray.length + ' bien(es)');
+      }
+    }
+
+    // 3. Borrador de Ingreso de Bienes
+    const cIng = borrador.borradorIngreso || {};
+    const cIngTs = parseInt(cIng.updatedAtMs, 10) || 0;
+    if (cIngTs > (state.draftMeta.ingTs || 0) && !state.draftMeta.pendingIng) {
+      state.ingresoRows = (Array.isArray(cIng.rows) && cIng.rows.length) ? cIng.rows : [createEmptyIngresoRow()];
+      state.draftMeta.ingTs = cIngTs;
+      state.draftMeta.ingDevice = cIng.dispositivo || borrador.dispositivo || '';
+      applyIngresoCabeceraToDom(cIng.cabecera || {});
+      changedAny = true;
+      const validRows = state.ingresoRows.filter(function (r) { return r && (r.descripcionSbn || r.serie || r.marca); }).length;
+      if (validRows > 0) changesMsg.push('Ingresos: ' + validRows + ' bien(es)');
+    }
+
+    if (changedAny) {
+      state.draftMeta.cloudStatus = 'synced';
+      saveLocalDraftStorage();
+      if (state.activeTab === 'verificar') renderVerifRoom();
+      if (state.activeTab === 'armar') renderTrayAndPreview();
+      if (state.activeTab === 'ingresos') renderIngresoRows();
+      if ((notifyUser || (borrador.dispositivo && borrador.dispositivo !== getDeviceLabel())) && changesMsg.length) {
+        const origen = borrador.dispositivo ? (' desde ' + borrador.dispositivo) : '';
+        toast('☁️ Sesión actualizada' + origen + ': ' + changesMsg.join(' · '), 'ok');
+      }
+    } else {
+      state.draftMeta.cloudStatus = 'synced';
+      updateCloudDraftBars();
+    }
+    return changedAny;
+  }
+
+  async function pullCloudSession(manual) {
+    if (state.draftPulling || !state.password || !state.operador) return;
+    if (!navigator.onLine) {
+      if (manual) toast('Sin conexión a internet.', 'warn');
+      return;
+    }
+    state.draftPulling = true;
+    try {
+      // Subir primero cualquier cambio local pendiente
+      await pushCloudDraft(true);
+
+      const res = await window.callApi('obtenerBorradorOperador', {
+        password: state.password,
+        operador: state.operador
+      });
+      state.draftMeta.lastCloudPullAt = Date.now();
+      if (Array.isArray(res.operadoresActivos)) state.operadoresActivos = res.operadoresActivos;
+
+      const changed = applyCloudDraft(res.borrador, true);
+
+      // Si cambió Version_Catalogo en Sheets (ej. verificaciones hechas desde el celular), sincronizar snapshot
+      const verRemota = parseInt(res.versionCatalogo, 10) || 0;
+      const verLocal = InventoryDB.cache.config.versionCatalogo || 0;
+      if (verRemota > verLocal) {
+        await syncWithServer(false);
+      } else if (manual && !changed) {
+        toast('Tu sesión (' + state.operador + ') ya está al día con la nube.', 'info');
+      }
+    } catch (err) {
+      if (manual) toast('Error al consultar la nube: ' + err.message, 'err');
+    } finally {
+      state.draftPulling = false;
+    }
   }
 
   /* ==================== SESIÓN Y SINCRONIZACIÓN ==================== */
@@ -120,19 +575,28 @@
     state.syncing = true;
     updateSyncPill('Sincronizando...');
     try {
-      // 1. Subir primero cola offline si existe
-      await flushOfflineQueue(true);
+      // Guardar versión ANTES de subir cola local para no perder cambios hechos desde otro dispositivo
+      const verAntesDeFlush = InventoryDB.cache.config.versionCatalogo || 0;
 
-      // 2. Descargar snapshot si cambió versión o se forzó
-      const verLocal = InventoryDB.cache.config.versionCatalogo || 0;
+      // 1. Subir primero cola offline de verificaciones y borradores locales pendientes
+      await flushOfflineQueue(true);
+      await pushCloudDraft(true);
+
+      // 2. Descargar snapshot + borrador del operador (Celular <-> PC)
       const snap = await window.callApi('obtenerSnapshotCompleto', {
         password: state.password,
-        versionCliente: verLocal,
+        operador: state.operador,
+        versionCliente: verAntesDeFlush,
         forzar: Boolean(forzar)
       });
       await InventoryDB.saveSnapshot(snap);
+      if (Array.isArray(snap.operadoresActivos)) state.operadoresActivos = snap.operadoresActivos;
+      state.draftMeta.lastCloudPullAt = Date.now();
+      if (snap.borradorOperador) {
+        applyCloudDraft(snap.borradorOperador, Boolean(forzar));
+      }
       refreshAllViews();
-      if (forzar) toast('IndexedDB sincronizado (' + InventoryDB.cache.bienes.length + ' bienes).', 'ok');
+      if (forzar) toast('Sincronizado (' + InventoryDB.cache.bienes.length + ' bienes + sesión en la nube).', 'ok');
     } catch (err) {
       toast('Error sincronizando: ' + err.message, 'err');
     } finally {
@@ -223,6 +687,13 @@
     if (tabId === 'papeletas') renderPapeletasList();
     if (tabId === 'directorio') renderDirectorio();
     if (tabId === 'resumen') renderDashboard();
+
+    // Al entrar a módulos de trabajo colaborativo Celular <-> PC, comprobar novedades si pasaron >10s
+    if ((tabId === 'armar' || tabId === 'ingresos' || tabId === 'verificar') && navigator.onLine && state.password) {
+      if (Date.now() - (state.draftMeta.lastCloudPullAt || 0) > 10000) {
+        pullCloudSession(false);
+      }
+    }
   }
 
   function refreshAllViews() {
@@ -248,7 +719,7 @@
           esc(u.oficina) + ' (' + esc(u.subArea) + ')</option>';
       }).join('');
 
-    const curIngOfi = $('ingOficinaSelect').value;
+    const curIngOfi = $('ingOficinaSelect').value || (state.ingresoCabeceraDraft && state.ingresoCabeceraDraft.oficinaInicial) || '';
     $('ingOficinaSelect').innerHTML = ofiOpts;
     if (curIngOfi) $('ingOficinaSelect').value = curIngOfi;
 
@@ -262,11 +733,11 @@
           esc(u.apellidosNombres) + (u.dni ? ' · DNI ' + esc(u.dni) : '') + '</option>';
       }).join('');
 
-    const curIngUsr = $('ingUsuarioSelect').value;
+    const curIngUsr = $('ingUsuarioSelect').value || (state.ingresoCabeceraDraft && state.ingresoCabeceraDraft.usuarioCargo) || '';
     $('ingUsuarioSelect').innerHTML = usrOpts;
     if (curIngUsr) $('ingUsuarioSelect').value = curIngUsr;
 
-    const curDest = $('papDestinoSelect').value;
+    const curDest = $('papDestinoSelect').value || (state.papeletaFormDraft && state.papeletaFormDraft.usuarioDestino) || '';
     $('papDestinoSelect').innerHTML = usrOpts;
     if (curDest) $('papDestinoSelect').value = curDest;
   }
@@ -369,7 +840,7 @@
       InventoryDB.cache.verificaciones.push(Object.assign({ idVerif: 'LOC-' + Date.now() }, rec));
       renderVerifFeedback('err', 'NO ENCONTRADO EN PADRÓN OTI', 'Código: <strong>' + esc(rawCode) + '</strong> — Registrado como hallazgo.');
       renderVerifRoom();
-      return { tone: 'err', badge: 'NO ENCONTRADO', detailHtml: 'Código <strong>' + esc(rawCode) + '</strong> no figura en los 785 bienes OTI.' };
+      return { tone: 'err', badge: 'NO ENCONTRADO', detailHtml: 'Código <strong>' + esc(rawCode) + '</strong> no figura en los ' + InventoryDB.cache.bienes.length + ' bienes OTI.' };
     }
 
     const b = found.bien;
@@ -771,14 +1242,22 @@
     document.querySelectorAll('.ing-field').forEach(function (inp) {
       inp.addEventListener('input', function () {
         const r = state.ingresoRows.find(function (x) { return x.uid === inp.dataset.uid; });
-        if (r) r[inp.dataset.f] = inp.value;
+        if (r) {
+          r[inp.dataset.f] = inp.value;
+          captureIngresoCabeceraFromDom();
+          markDraftDirty('ing', false);
+        }
       });
     });
 
     document.querySelectorAll('.ing-cat-select').forEach(function (sel) {
       sel.addEventListener('change', function () {
         const r = state.ingresoRows.find(function (x) { return x.uid === sel.dataset.uid; });
-        if (r) r.categoriaTi = sel.value;
+        if (r) {
+          r.categoriaTi = sel.value;
+          captureIngresoCabeceraFromDom();
+          markDraftDirty('ing', false);
+        }
       });
     });
 
@@ -788,7 +1267,11 @@
       function showMatches() {
         const q = norm(inp.value);
         const r = state.ingresoRows.find(function (x) { return x.uid === uid; });
-        if (r) r.descripcionSbn = inp.value;
+        if (r) {
+          r.descripcionSbn = inp.value;
+          captureIngresoCabeceraFromDom();
+          markDraftDirty('ing', false);
+        }
 
         const matches = InventoryDB.cache.catalogoBienes.filter(function (c) {
           if (!q) return true;
@@ -814,6 +1297,8 @@
             if (rObj) {
               rObj.descripcionSbn = item.dataset.desc;
               if (item.dataset.cat) rObj.categoriaTi = item.dataset.cat;
+              captureIngresoCabeceraFromDom();
+              markDraftDirty('ing', false);
             }
             box.classList.add('hidden');
             renderIngresoRows();
@@ -900,13 +1385,16 @@
       });
 
       toast('Ingreso ' + res.idIngreso + ' registrado (' + res.cantidadCreada + ' bienes).', 'ok');
-      // Limpiar formulario
+      // Limpiar formulario local y borrador en la nube
       $('ingProveedor').value = '';
       $('ingOrdenCompra').value = '';
       $('ingExpedienteSgd').value = '';
       $('ingObservacion').value = '';
       $('ingPdfFile').value = '';
       state.ingresoRows = [createEmptyIngresoRow()];
+      captureIngresoCabeceraFromDom();
+      markDraftDirty('ing', true);
+      await pushCloudDraft(true);
       await syncWithServer(true);
     } catch (err) {
       toast('Error: ' + err.message, 'err');
@@ -1103,7 +1591,8 @@
         papeletas: payload
       });
       state.tray = [];
-      saveTrayStorage();
+      saveTrayStorage(true);
+      await pushCloudDraft(true);
       toast('Se generaron ' + res.cantidadPapeletas + ' papeleta(s) (PENDIENTE DE FIRMA).', 'ok');
       await syncWithServer(true);
       switchTab('papeletas');
@@ -1324,14 +1813,92 @@
         '<div class="bar-track"><div class="bar-fill" style="width:' + w + '%;"></div></div></div>';
     }).join('');
 
+    const sesInfo = state.operadoresActivos.length
+      ? '<br>Sesiones en nube: ' + state.operadoresActivos.map(function (o) {
+          return '<strong>' + esc(o.operadorNombre) + '</strong> (' + (o.cantPapeleta || 0) + ' pap / ' + (o.cantIngreso || 0) + ' ing)';
+        }).join(', ')
+      : '';
+
     $('syncStatusBox').innerHTML =
       '<strong>IndexedDB activo:</strong> Versión ' + (InventoryDB.cache.config.versionCatalogo || 1) + '<br>' +
+      'Operador actual: <strong>' + esc(state.operador) + '</strong> (' + esc(getDeviceLabel()) + ')<br>' +
       'Última sincronización: ' + esc(InventoryDB.cache.lastSync || 'Sin sincronizar') + '<br>' +
-      'Cola offline pendiente: <strong>' + InventoryDB.cache.colaSync.length + '</strong> registro(s).';
+      'Cola offline pendiente: <strong>' + InventoryDB.cache.colaSync.length + '</strong> registro(s).' + sesInfo;
 
     $('cfgCampana').value = InventoryDB.cache.config.campanaActiva || 'INV-2026';
     $('cfgSede').value = InventoryDB.cache.config.localSedeDefecto || '';
     $('cfgNewPass').value = '';
+    renderOperadoresList();
+  }
+
+  function renderOperadoresList() {
+    const container = $('operadoresListContainer');
+    if (!container) return;
+    const ops = InventoryDB.cache.operadores || [];
+    if (!ops.length) {
+      container.innerHTML = '<div class="alert alert-info">Sincroniza con Google Sheets para ver la hoja Operadores_OTI.</div>';
+      return;
+    }
+    container.innerHTML = ops.map(function (o) {
+      const activo = String(o.activo || 'SI').toUpperCase() !== 'NO';
+      return '<div class="asset-card ' + (activo ? 'st-ok' : 'st-err') + '">' +
+        '<div class="asset-main">' +
+          '<div class="asset-code">' + esc(o.idOperador) + ' · ' + esc(o.nombreCorto) + ' ' +
+          '<span class="badge ' + (activo ? 'badge-ok' : 'badge-err') + '">' + (activo ? 'ACTIVO' : 'INACTIVO') + '</span></div>' +
+          '<div class="asset-desc">' + esc(o.nombreCompleto || o.nombreCorto) + (o.cargoRol ? ' · ' + esc(o.cargoRol) : '') + '</div>' +
+          '<div class="asset-meta">DNI: ' + esc(o.dni || '-') + ' · Correo: ' + esc(o.correo || '-') + ' · Tel: ' + esc(o.telefono || '-') + '</div>' +
+        '</div>' +
+        '<div class="asset-actions">' +
+          '<button type="button" class="btn btn-ghost btn-sm" onclick="window._editOperador(\'' + esc(o.idOperador) + '\')">Editar</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function openOperadorModal(opObj) {
+    const o = opObj || {};
+    $('operadorModalTitle').textContent = o.idOperador ? ('Editar Operador ' + o.idOperador) : 'Nuevo Operador OTI';
+    $('opEditId').value = o.idOperador || '';
+    $('opNombreCorto').value = o.nombreCorto || '';
+    $('opNombreCompleto').value = o.nombreCompleto || '';
+    $('opCargoRol').value = o.cargoRol || 'Operador OTI';
+    $('opDni').value = o.dni || '';
+    $('opCorreo').value = o.correo || '';
+    $('opTelefono').value = o.telefono || '';
+    $('opActivo').value = (String(o.activo || 'SI').toUpperCase() === 'NO') ? 'NO' : 'SI';
+    $('operadorModal').classList.remove('hidden');
+  }
+
+  async function saveOperadorModal() {
+    const nombreCorto = $('opNombreCorto').value.trim();
+    if (!nombreCorto) { toast('Ingresa el nombre práctico del operador.', 'warn'); return; }
+    setLoading(true, 'Guardando operador en Operadores_OTI...');
+    try {
+      const res = await window.callApi('guardarOperadorOti', {
+        password: state.password,
+        datos: {
+          idOperador: $('opEditId').value.trim(),
+          nombreCorto: nombreCorto,
+          nombreCompleto: $('opNombreCompleto').value.trim() || nombreCorto,
+          cargoRol: $('opCargoRol').value.trim() || 'Operador OTI',
+          dni: $('opDni').value.trim(),
+          correo: $('opCorreo').value.trim(),
+          telefono: $('opTelefono').value.trim(),
+          activo: $('opActivo').value
+        }
+      });
+      if (res && Array.isArray(res.operadores)) {
+        await InventoryDB.saveOperadores(res.operadores);
+        renderLoginOperadoresSelect(res.operadores, state.operador);
+      }
+      $('operadorModal').classList.add('hidden');
+      toast('Operador guardado en Operadores_OTI.', 'ok');
+      renderOperadoresList();
+    } catch (err) {
+      toast('Error: ' + err.message, 'err');
+    } finally {
+      setLoading(false);
+    }
   }
 
   /* ==================== HANDLERS GLOBALES (INLINE ONCLICK) ==================== */
@@ -1348,6 +1915,8 @@
     for (let i = 0; i < count; i++) {
       state.ingresoRows.splice(idx + 1 + i, 0, createEmptyIngresoRow(base));
     }
+    captureIngresoCabeceraFromDom();
+    markDraftDirty('ing', false);
     renderIngresoRows();
   };
   window._ingDupN = function (uid) {
@@ -1356,12 +1925,20 @@
   };
   window._ingDel = function (uid) {
     state.ingresoRows = state.ingresoRows.filter(function (x) { return x.uid !== uid; });
+    captureIngresoCabeceraFromDom();
+    markDraftDirty('ing', false);
     renderIngresoRows();
   };
   window._ingScanSerie = function (uid) {
     openScanner('SINGLE_INPUT', 'Escanear N° de Serie del Equipo', function (code) {
       const r = state.ingresoRows.find(function (x) { return x.uid === uid; });
-      if (r) { r.serie = code; renderIngresoRows(); toast('Serie escaneada: ' + code, 'ok'); }
+      if (r) {
+        r.serie = code;
+        captureIngresoCabeceraFromDom();
+        markDraftDirty('ing', false);
+        renderIngresoRows();
+        toast('Serie escaneada y sincronizada: ' + code, 'ok');
+      }
     });
   };
   window._traySetEstado = function (sbn, val) {
@@ -1380,6 +1957,10 @@
   window._editUserById = function (id) {
     const u = InventoryDB.cache.usuarios.find(function (x) { return x.idUsuario === id; });
     if (u) openUserModal(u);
+  };
+  window._editOperador = function (id) {
+    const o = (InventoryDB.cache.operadores || []).find(function (x) { return x.idOperador === id; });
+    if (o) openOperadorModal(o);
   };
   window._printPap = function (nro) {
     const p = InventoryDB.cache.papeletas.find(function (x) { return x.nroPapeleta === nro; });
@@ -1402,20 +1983,98 @@
   };
 
   /* ==================== INICIALIZACIÓN Y EVENTOS ==================== */
-  async function enterApp(password, operador, skipServerCheck) {
+  const DEFAULT_OPERADORES = [
+    { idOperador: 'OP-001', nombreCorto: 'Felix', cargoRol: 'Operador OTI', activo: 'SI' },
+    { idOperador: 'OP-002', nombreCorto: 'Lyon', cargoRol: 'Operador OTI', activo: 'SI' }
+  ];
+
+  function renderLoginOperadoresSelect(list, preferredName) {
+    const sel = $('loginOperador');
+    if (!sel) return;
+    const activos = (Array.isArray(list) ? list : []).filter(function (o) {
+      return o && o.nombreCorto && String(o.activo || 'SI').toUpperCase() !== 'NO';
+    });
+    const finalList = activos.length ? activos : DEFAULT_OPERADORES;
+    const prev = preferredName || sel.value || '';
+
+    sel.innerHTML = finalList.map(function (o) {
+      const label = o.nombreCorto + (o.cargoRol ? (' — ' + o.cargoRol) : '');
+      return '<option value="' + esc(o.nombreCorto) + '">' + esc(label) + '</option>';
+    }).join('');
+
+    if (prev) {
+      const match = finalList.find(function (o) { return normOperador(o.nombreCorto) === normOperador(prev); });
+      if (match) sel.value = match.nombreCorto;
+    }
+  }
+
+  async function refreshLoginOperadores(showToast) {
+    const hint = $('loginOpHint');
+    if (!navigator.onLine) {
+      if (showToast) toast('Sin red: mostrando operadores guardados en IndexedDB.', 'warn');
+      return;
+    }
+    try {
+      if (hint) hint.textContent = 'Actualizando lista desde Operadores_OTI...';
+      const res = await window.callApi('obtenerOperadoresLogin', {});
+      if (res && Array.isArray(res.operadores) && res.operadores.length) {
+        // Guardar en IndexedDB si aún no tenemos tabla completa o actualizar lista activa
+        const merged = res.operadores.map(function (o) {
+          const prev = (InventoryDB.cache.operadores || []).find(function (x) { return x.idOperador === o.idOperador; }) || {};
+          return Object.assign({}, prev, o, { activo: 'SI' });
+        });
+        await InventoryDB.saveOperadores(merged);
+        const lastOp = await InventoryDB.getMeta('lastOperador');
+        renderLoginOperadoresSelect(merged, $('loginOperador').value || lastOp);
+        if (hint) hint.textContent = 'Operadores cargados desde Operadores_OTI (' + merged.length + ' activos).';
+        if (showToast) toast('Lista de operadores actualizada (' + merged.length + ').', 'ok');
+      }
+    } catch (err) {
+      if (hint) hint.textContent = 'Elige tu usuario en celular y PC para sincronizar tus escaneos automáticamente.';
+      if (showToast) toast('Usando operadores en caché: ' + err.message, 'warn');
+    }
+  }
+
+  async function saveSessionStorage(password, operador, remember) {
+    const obj = { password: password, operador: operador, remember: Boolean(remember) };
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(obj));
+    } catch (e) {}
+    try {
+      await InventoryDB.putMeta('lastOperador', operador);
+      if (remember) await InventoryDB.putMeta('activeSession', obj);
+      else await InventoryDB.deleteMeta('activeSession');
+      localStorage.removeItem(PERSIST_SESSION_KEY);
+      localStorage.removeItem(OP_KEY);
+    } catch (e) {}
+  }
+
+  async function clearSessionStorage() {
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(PERSIST_SESSION_KEY);
+    } catch (e) {}
+    try {
+      await InventoryDB.deleteMeta('activeSession');
+    } catch (e) {}
+  }
+
+  async function enterApp(password, operador, skipServerCheck, remember, initialCloudDraft) {
     state.password = password;
     state.operador = operador;
-    try {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ password: password, operador: operador }));
-      localStorage.setItem(OP_KEY, operador);
-    } catch (e) {}
+    state.rememberSession = remember !== undefined ? Boolean(remember) : true;
+    await saveSessionStorage(password, operador, state.rememberSession);
 
-    loadTrayStorage();
     await InventoryDB.hydrateFromLocal();
+    await loadLocalDraftStorage();
 
     $('loginScreen').classList.add('hidden');
     $('appShell').classList.remove('hidden');
     refreshAllViews();
+
+    if (initialCloudDraft) {
+      applyCloudDraft(initialCloudDraft, true);
+    }
 
     if (!skipServerCheck) {
       await syncWithServer(InventoryDB.cache.bienes.length === 0);
@@ -1424,15 +2083,21 @@
 
   function wireEvents() {
     // Login
+    if ($('btnReloadOperadores')) {
+      $('btnReloadOperadores').addEventListener('click', function () { refreshLoginOperadores(true); });
+    }
     $('loginForm').addEventListener('submit', async function (ev) {
       ev.preventDefault();
       const op = $('loginOperador').value.trim();
       const pw = $('loginPassword').value.trim();
+      const remember = $('loginRemember') ? $('loginRemember').checked : true;
       $('loginError').classList.add('hidden');
-      setLoading(true, 'Validando acceso...');
+      setLoading(true, 'Validando acceso y cargando sesión...');
       try {
-        await window.callApi('validarAcceso', { password: pw, operador: op });
-        await enterApp(pw, op, false);
+        const res = await window.callApi('validarAcceso', { password: pw, operador: op });
+        if (res && Array.isArray(res.operadoresActivos)) state.operadoresActivos = res.operadoresActivos;
+        if (res && Array.isArray(res.operadores)) await InventoryDB.saveOperadores(res.operadores);
+        await enterApp(pw, (res && res.operador) || op, false, remember, res && res.borradorOperador);
       } catch (err) {
         $('loginError').textContent = err.message;
         $('loginError').classList.remove('hidden');
@@ -1441,8 +2106,8 @@
       }
     });
 
-    $('btnLogout').addEventListener('click', function () {
-      try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+    $('btnLogout').addEventListener('click', async function () {
+      await clearSessionStorage();
       location.reload();
     });
 
@@ -1493,10 +2158,9 @@
     }
 
     function seleccionarVerifOficina(oficina) {
-      $('verifOficinaSelect').value = oficina || '';
-      $('verifOficinaSearch').value = oficina || '';
+      applyVerifOficinaToDom(oficina || '');
       $('verifOficinaAcList').classList.add('hidden');
-      $('btnClearVerifOfi').classList.toggle('hidden', !oficina);
+      markDraftDirty('amb', !oficina);
       renderVerifRoom();
     }
 
@@ -1524,6 +2188,9 @@
       if (!$('verifOficinaSelect').value) { toast('Primero elige la oficina donde estás.', 'warn'); return; }
       openScanner('VERIF', 'Verificando: ' + $('verifOficinaSelect').value);
     });
+    if ($('btnPullVerifCloud')) {
+      $('btnPullVerifCloud').addEventListener('click', function () { pullCloudSession(true); });
+    }
     $('btnVerifManual').addEventListener('click', function () {
       const code = $('verifManualInput').value.trim();
       if (!code) return;
@@ -1567,12 +2234,44 @@
     // Módulo 3: Ingresos
     $('btnAddIngresoRow').addEventListener('click', function () {
       state.ingresoRows.push(createEmptyIngresoRow());
+      captureIngresoCabeceraFromDom();
+      markDraftDirty('ing', false);
       renderIngresoRows();
+    });
+    ['ingFecha', 'ingProveedor', 'ingOrdenCompra', 'ingExpedienteSgd', 'ingOficinaSelect', 'ingObservacion'].forEach(function (fid) {
+      const el = $(fid);
+      if (el) {
+        const evt = el.tagName === 'SELECT' || el.type === 'date' ? 'change' : 'input';
+        el.addEventListener(evt, function () {
+          captureIngresoCabeceraFromDom();
+          markDraftDirty('ing', false);
+        });
+      }
     });
     $('ingUsuarioSelect').addEventListener('change', function () {
       const u = findUserByName($('ingUsuarioSelect').value);
       if (u && u.unidadOficina) $('ingOficinaSelect').value = u.unidadOficina;
+      captureIngresoCabeceraFromDom();
+      markDraftDirty('ing', false);
     });
+    if ($('btnPullIngresoCloud')) {
+      $('btnPullIngresoCloud').addEventListener('click', function () { pullCloudSession(true); });
+    }
+    if ($('btnClearIngresoDraft')) {
+      $('btnClearIngresoDraft').addEventListener('click', function () {
+        if (!confirm('¿Limpiar el borrador actual de Ingresar Bienes (local y en la nube)?')) return;
+        $('ingProveedor').value = '';
+        $('ingOrdenCompra').value = '';
+        $('ingExpedienteSgd').value = '';
+        $('ingObservacion').value = '';
+        $('ingPdfFile').value = '';
+        state.ingresoRows = [createEmptyIngresoRow()];
+        captureIngresoCabeceraFromDom();
+        markDraftDirty('ing', true);
+        renderIngresoRows();
+        toast('Borrador de ingresos limpiado.', 'info');
+      });
+    }
     $('btnIngNuevoUsuario').addEventListener('click', function () {
       openUserModal({}, function (u) {
         if (u && u.apellidosNombres) {
@@ -1594,19 +2293,33 @@
     });
     $('trayManualInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('btnTrayManualAdd').click(); });
     $('btnClearTray').addEventListener('click', function () {
-      if (!state.tray.length || !confirm('¿Vaciar todos los bienes de la bandeja?')) return;
+      if (!state.tray.length || !confirm('¿Vaciar todos los bienes de la bandeja (en celular y PC)?')) return;
       state.tray = [];
-      saveTrayStorage();
+      saveTrayStorage(true);
       renderTrayAndPreview();
+    });
+    if ($('btnPullTrayCloud')) {
+      $('btnPullTrayCloud').addEventListener('click', function () { pullCloudSession(true); });
+    }
+    ['papFecha', 'papTipo', 'papDocAutoriza', 'papObservacion', 'papDestDni', 'papDestDir', 'papDestOfi', 'papDestSede'].forEach(function (fid) {
+      const el = $(fid);
+      if (el) {
+        const evt = el.tagName === 'SELECT' || el.type === 'date' ? 'change' : 'input';
+        el.addEventListener(evt, function () { saveTrayStorage(false); });
+      }
     });
     $('btnMarkAllRaee').addEventListener('click', function () { state.tray.forEach(function (t) { t.estadoUnac = 'X'; }); saveTrayStorage(); renderTrayAndPreview(); });
     $('btnMarkAllMalo').addEventListener('click', function () { state.tray.forEach(function (t) { t.estadoUnac = 'M'; }); saveTrayStorage(); renderTrayAndPreview(); });
     $('btnMarkAllRegular').addEventListener('click', function () { state.tray.forEach(function (t) { t.estadoUnac = 'R'; }); saveTrayStorage(); renderTrayAndPreview(); });
     $('papMotivo').addEventListener('change', function () {
       if ($('papMotivo').value === 'PARA BAJA') $('papSplitByCat').checked = true;
+      saveTrayStorage(false);
       renderTrayAndPreview();
     });
-    $('papSplitByCat').addEventListener('change', renderTrayAndPreview);
+    $('papSplitByCat').addEventListener('change', function () {
+      saveTrayStorage(false);
+      renderTrayAndPreview();
+    });
     $('papDestinoSelect').addEventListener('change', function () {
       const u = findUserByName($('papDestinoSelect').value);
       if (u) {
@@ -1615,6 +2328,7 @@
         $('papDestOfi').value = u.unidadOficina || '';
         $('papDestSede').value = u.localSede || InventoryDB.cache.config.localSedeDefecto || '';
       }
+      saveTrayStorage(false);
     });
     $('btnEditDestino').addEventListener('click', function () {
       const name = $('papDestinoSelect').value;
@@ -1691,7 +2405,7 @@
         });
         if (nuevaPass) {
           state.password = nuevaPass;
-          try { sessionStorage.setItem(SESSION_KEY, JSON.stringify({ password: state.password, operador: state.operador })); } catch (e) {}
+          saveSessionStorage(state.password, state.operador, state.rememberSession);
         }
         toast('Configuración guardada.', 'ok');
         await syncWithServer(true);
@@ -1699,36 +2413,75 @@
       finally { setLoading(false); }
     });
 
+    // Operadores OTI modal
+    if ($('btnAddOperador')) $('btnAddOperador').addEventListener('click', function () { openOperadorModal({}); });
+    if ($('btnCloseOpModal')) $('btnCloseOpModal').addEventListener('click', function () { $('operadorModal').classList.add('hidden'); });
+    if ($('btnSaveOpModal')) $('btnSaveOpModal').addEventListener('click', saveOperadorModal);
+
     // Scanner modal controls
     $('btnCloseScanner').addEventListener('click', closeScanner);
     $('btnSwitchLens').addEventListener('click', function () { if (state.scanner) state.scanner.switchLens(); });
     $('btnTorch').addEventListener('click', function () { if (state.scanner) state.scanner.toggleTorch(); });
     $('scannerTapArea').addEventListener('click', function () { if (state.scanner) state.scanner.refocus(); });
 
-    // Eventos de red
-    window.addEventListener('online', function () { updateSyncPill(); flushOfflineQueue(false); });
-    window.addEventListener('offline', function () { updateSyncPill(); });
+    // Eventos de red y continuidad automática Celular <-> PC al volver a la pestaña
+    window.addEventListener('online', function () {
+      updateSyncPill();
+      flushOfflineQueue(false);
+      pushCloudDraft(true);
+    });
+    window.addEventListener('offline', function () {
+      updateSyncPill();
+      updateCloudDraftBars();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && state.password && navigator.onLine) {
+        if (Date.now() - (state.draftMeta.lastCloudPullAt || 0) > 8000) {
+          pullCloudSession(false);
+        }
+      }
+    });
+    window.addEventListener('focus', function () {
+      if (state.password && navigator.onLine) {
+        if (Date.now() - (state.draftMeta.lastCloudPullAt || 0) > 8000) {
+          pullCloudSession(false);
+        }
+      }
+    });
   }
 
   // Arranque
-  document.addEventListener('DOMContentLoaded', function () {
-    const ver = 'v' + ((window.APP_CONFIG && window.APP_CONFIG.APP_VERSION) || '1.1');
+  document.addEventListener('DOMContentLoaded', async function () {
+    const ver = 'v' + ((window.APP_CONFIG && window.APP_CONFIG.APP_VERSION) || '1.4');
     if ($('loginVersionChip')) $('loginVersionChip').textContent = ver;
     if ($('topbarVersionChip')) $('topbarVersionChip').textContent = ver;
     document.title = 'Inventario OTI — FCS UNAC ' + ver;
 
     wireEvents();
+
+    // 1. Hidratar IndexedDB al arrancar (operadores, sesión guardada, catálogos)
+    let savedSession = null;
+    let lastOp = '';
     try {
-      const lastOp = localStorage.getItem(OP_KEY);
-      if (lastOp) $('loginOperador').value = lastOp;
-      const saved = sessionStorage.getItem(SESSION_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && parsed.password && parsed.operador) {
-          enterApp(parsed.password, parsed.operador, false);
-          return;
-        }
+      await InventoryDB.hydrateFromLocal();
+      lastOp = (await InventoryDB.getMeta('lastOperador')) || localStorage.getItem(OP_KEY) || '';
+      renderLoginOperadoresSelect(InventoryDB.cache.operadores, lastOp);
+
+      const sRaw = sessionStorage.getItem(SESSION_KEY);
+      if (sRaw) savedSession = JSON.parse(sRaw);
+      if (!savedSession) savedSession = await InventoryDB.getMeta('activeSession');
+      if (!savedSession) {
+        const legacyPersist = localStorage.getItem(PERSIST_SESSION_KEY);
+        if (legacyPersist) savedSession = JSON.parse(legacyPersist);
       }
     } catch (e) {}
+
+    if (savedSession && savedSession.password && savedSession.operador) {
+      await enterApp(savedSession.password, savedSession.operador, false, savedSession.remember !== false, null);
+      return;
+    }
+
+    // 2. En pantalla de login, actualizar lista de Operadores_OTI desde Sheets en segundo plano
+    refreshLoginOperadores(false);
   });
 })();

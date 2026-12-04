@@ -4,7 +4,7 @@
  */
 (function () {
   const DB_NAME = 'InventarioOTI_FCS_DB';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORES = [
     { name: 'bienes', keyPath: 'codigoSbn' },
     { name: 'usuarios', keyPath: 'idUsuario' },
@@ -13,6 +13,8 @@
     { name: 'papeletas', keyPath: 'nroPapeleta' },
     { name: 'ingresos', keyPath: 'idIngreso' },
     { name: 'verificaciones', keyPath: 'idVerif' },
+    { name: 'operadores', keyPath: 'idOperador' },
+    { name: 'borradores', keyPath: 'operadorKey' },
     { name: 'colaSync', keyPath: 'localId', autoIncrement: true },
     { name: 'meta', keyPath: 'key' }
   ];
@@ -28,6 +30,7 @@
     papeletas: [],
     ingresos: [],
     verificaciones: [],
+    operadores: [],
     colaSync: [],
     config: {
       campanaActiva: 'INV-2026',
@@ -118,6 +121,60 @@
     });
   }
 
+  function getMeta(key) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        const tx = db.transaction('meta', 'readonly');
+        const req = tx.objectStore('meta').get(key);
+        req.onsuccess = function () { resolve(req.result ? req.result.value : null); };
+        req.onerror = function () { reject(req.error); };
+      });
+    });
+  }
+
+  function deleteMeta(key) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').delete(key);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    });
+  }
+
+  async function saveOperadores(list) {
+    const arr = Array.isArray(list) ? list : [];
+    cache.operadores = arr;
+    await replaceStore('operadores', arr);
+    return arr;
+  }
+
+  function getBorrador(operadorKey) {
+    const k = String(operadorKey || '').trim().toUpperCase();
+    if (!k) return Promise.resolve(null);
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        const tx = db.transaction('borradores', 'readonly');
+        const req = tx.objectStore('borradores').get(k);
+        req.onsuccess = function () { resolve(req.result || null); };
+        req.onerror = function () { reject(req.error); };
+      });
+    });
+  }
+
+  function saveBorrador(doc) {
+    if (!doc || !doc.operadorKey) return Promise.resolve();
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        const tx = db.transaction('borradores', 'readwrite');
+        tx.objectStore('borradores').put(doc);
+        tx.oncomplete = function () { resolve(doc); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    });
+  }
+
   function rebuildIndexes() {
     cache.bySbn = Object.create(null);
     cache.bySbnClean = Object.create(null);
@@ -138,7 +195,15 @@
       const ci = norm(b.codigoInterno);
       if (ci && !cache.byCodInt[ci]) cache.byCodInt[ci] = b;
       const ser = norm(b.serie);
-      if (ser && ser.length >= 4 && !cache.bySerie[ser]) cache.bySerie[ser] = b;
+      if (ser && ser.length >= 4) {
+        if (!cache.bySerie[ser]) cache.bySerie[ser] = b;
+        if (ser.indexOf('||') !== -1) {
+          ser.split('||').forEach(function (part) {
+            const p = part.trim();
+            if (p.length >= 4 && !cache.bySerie[p]) cache.bySerie[p] = b;
+          });
+        }
+      }
 
       if (b.marca) marcasSet[b.marca.trim().toUpperCase()] = true;
       if (b.categoriaTi) catsSet[b.categoriaTi.trim()] = true;
@@ -156,7 +221,7 @@
 
   async function hydrateFromLocal() {
     await openDb();
-    const [bienes, usuarios, ubicaciones, catalogoBienes, papeletas, ingresos, verificaciones, colaSync, metaRows] =
+    const [bienes, usuarios, ubicaciones, catalogoBienes, papeletas, ingresos, verificaciones, operadores, colaSync, metaRows] =
       await Promise.all([
         readAllFromStore('bienes'),
         readAllFromStore('usuarios'),
@@ -165,6 +230,7 @@
         readAllFromStore('papeletas'),
         readAllFromStore('ingresos'),
         readAllFromStore('verificaciones'),
+        readAllFromStore('operadores'),
         readAllFromStore('colaSync'),
         readAllFromStore('meta')
       ]);
@@ -176,6 +242,7 @@
     cache.papeletas = papeletas;
     cache.ingresos = ingresos;
     cache.verificaciones = verificaciones;
+    cache.operadores = operadores;
     cache.colaSync = colaSync;
 
     metaRows.forEach(function (m) {
@@ -191,7 +258,12 @@
     if (!snap || snap.upToDate) {
       const nowStr = new Date().toLocaleString('es-PE');
       cache.lastSync = nowStr;
-      await putMeta('lastSync', nowStr);
+      const tasks = [putMeta('lastSync', nowStr)];
+      if (snap && Array.isArray(snap.operadores)) {
+        cache.operadores = snap.operadores;
+        tasks.push(replaceStore('operadores', cache.operadores));
+      }
+      await Promise.all(tasks);
       return cache;
     }
 
@@ -202,6 +274,7 @@
     cache.papeletas = snap.papeletas || [];
     cache.ingresos = snap.ingresos || [];
     cache.verificaciones = snap.verificacionesCampana || [];
+    if (Array.isArray(snap.operadores)) cache.operadores = snap.operadores;
     if (snap.config) cache.config = Object.assign({}, cache.config, snap.config);
     cache.lastSync = new Date().toLocaleString('es-PE');
 
@@ -213,6 +286,7 @@
       replaceStore('papeletas', cache.papeletas),
       replaceStore('ingresos', cache.ingresos),
       replaceStore('verificaciones', cache.verificaciones),
+      replaceStore('operadores', cache.operadores),
       putMeta('config', cache.config),
       putMeta('lastSync', cache.lastSync)
     ]);
@@ -283,6 +357,12 @@
     cache: cache,
     hydrateFromLocal: hydrateFromLocal,
     saveSnapshot: saveSnapshot,
+    saveOperadores: saveOperadores,
+    getBorrador: getBorrador,
+    saveBorrador: saveBorrador,
+    getMeta: getMeta,
+    putMeta: putMeta,
+    deleteMeta: deleteMeta,
     addToSyncQueue: addToSyncQueue,
     clearSyncQueueIds: clearSyncQueueIds,
     updateLocalBien: updateLocalBien,

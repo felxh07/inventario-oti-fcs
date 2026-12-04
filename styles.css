@@ -339,3 +339,29 @@ textarea.form-control { min-height: 70px; resize: vertical; }
   padding: 10px 12px; background: #0f172a; border: 1px solid var(--border); border-radius: var(--radius-sm);
 }
 .switch-row input[type="checkbox"] { width: 20px; height: 20px; accent-color: #2563eb; cursor: pointer; }
+
+.login-check-row {
+  display: flex; align-items: center; gap: 9px; margin: 4px 0 14px;
+  font-size: 0.83rem; color: #cbd5e1; cursor: pointer; user-select: none;
+}
+.login-check-row input[type="checkbox"] { width: 17px; height: 17px; accent-color: #2563eb; cursor: pointer; }
+
+.cloud-draft-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(14, 165, 233, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  font-size: 0.79rem; color: #bae6fd;
+}
+.cloud-draft-bar.saving {
+  background: var(--warn-soft);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+.cloud-draft-bar.synced {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.38);
+  color: #a7f3d0;
+}
+.cloud-draft-info { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 190px; }

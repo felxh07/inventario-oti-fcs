@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>Inventario OTI — FCS UNAC</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+
+  <!-- ==================== 1. PANTALLA DE ACCESO ==================== -->
+  <section id="loginScreen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="login-icon" aria-hidden="true">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 5v14"/><path d="M7 5v14"/><path d="M11 5v14"/>
+            <path d="M15 5v14"/><path d="M19 5v14"/>
+          </svg>
+        </div>
+        <h1>Inventario OTI — FCS</h1>
+        <p>Universidad Nacional del Callao · Control Patrimonial TI</p>
+      </div>
+      <div id="loginError" class="alert alert-err hidden"></div>
+      <form id="loginForm">
+        <div class="form-group">
+          <label class="form-label" for="loginOperador">Tu nombre (Operador OTI)</label>
+          <input id="loginOperador" type="text" class="form-control" placeholder="Ej. Felix" required maxlength="40">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="loginPassword">Contraseña de acceso</label>
+          <input id="loginPassword" type="password" class="form-control" placeholder="Ingrese contraseña" required>
+        </div>
+        <button type="submit" id="btnLogin" class="btn btn-primary btn-block">Ingresar y Sincronizar IndexedDB</button>
+      </form>
+      <p style="text-align:center;font-size:0.75rem;color:var(--text-muted);margin:14px 0 0;">
+        Escáner HD + IndexedDB offline + Anexo N° 01 UNAC
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== 2. APLICACIÓN PRINCIPAL ==================== -->
+  <div id="appShell" class="hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-badge">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round">
+            <path d="M3 5v14"/><path d="M8 5v14"/><path d="M13 5v14"/><path d="M18 5v14"/>
+          </svg>
+        </div>
+        <div>
+          <div class="topbar-title">Inventario OTI — FCS</div>
+          <div class="topbar-sub" id="topbarSub">Operador: - · Campaña INV-2026</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="btnSyncTop" type="button" class="sync-pill" title="Sincronizar con Google Sheets">
+          <span id="syncDot" class="status-dot"></span>
+          <span id="syncLabel">IndexedDB OK</span>
+        </button>
+        <button id="btnLogout" type="button" class="btn btn-ghost btn-sm">Salir</button>
+      </div>
+    </header>
+
+    <nav class="nav-bar" id="mainNav">
+      <button type="button" class="nav-btn active" data-tab="verificar">Verificar</button>
+      <button type="button" class="nav-btn" data-tab="inventario">Inventario</button>
+      <button type="button" class="nav-btn" data-tab="ingresos">Ingresar Bienes</button>
+      <button type="button" class="nav-btn" data-tab="armar">Armar Papeleta <span id="badgeTray" class="nav-badge hidden">0</span></button>
+      <button type="button" class="nav-btn" data-tab="papeletas">Papeletas <span id="badgePendPap" class="nav-badge hidden">0</span></button>
+      <button type="button" class="nav-btn" data-tab="directorio">Usuarios / Oficinas</button>
+      <button type="button" class="nav-btn" data-tab="resumen">Resumen</button>
+    </nav>
+
+    <main class="main-container">
+
+      <!-- ==================== TAB 1: VERIFICACIÓN POR AMBIENTE ==================== -->
+      <section id="tab-verificar" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Verificación Física por Ambiente</h2>
+              <p class="card-sub">Elige el ambiente donde estás y escanea los equipos. Valida en 0 ms desde IndexedDB.</p>
+            </div>
+            <button type="button" id="btnOpenVerifScanner" class="btn btn-primary">Abrir Escáner HD</button>
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="verifOficinaSelect">Ambiente / Oficina actual</label>
+              <select id="verifOficinaSelect" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="verifManualInput">Búsqueda / Ingreso manual (SBN o Serie)</label>
+              <div class="input-row">
+                <input id="verifManualInput" type="text" class="form-control" placeholder="Ej. 95224528-0005">
+                <button type="button" id="btnVerifManual" class="btn btn-ok">Verificar</button>
+              </div>
+            </div>
+          </div>
+          <div id="verifLastFeedback" class="hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title" id="verifRoomTitle">Estado del Ambiente</h3>
+              <p class="card-sub" id="verifRoomStats">Selecciona una oficina para ver el padrón esperado y faltantes.</p>
+            </div>
+          </div>
+          <div class="pill-row" id="verifSubTabs">
+            <button type="button" class="filter-pill active" data-vview="faltantes">Faltan ubicar (<span id="cntFaltantes">0</span>)</button>
+            <button type="button" class="filter-pill" data-vview="conformes">Verificados aquí (<span id="cntConformes">0</span>)</button>
+            <button type="button" class="filter-pill" data-vview="desplazados">Desplazados aquí (<span id="cntDesplazados">0</span>)</button>
+          </div>
+          <div id="verifListContainer" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: INVENTARIO Y FICHA RÁPIDA ==================== -->
+      <section id="tab-inventario" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Inventario Total OTI (<span id="invTotalCount">0</span>)</h2>
+              <p class="card-sub">Búsqueda instantánea en IndexedDB. Toca cualquier bien para completar detalles (Usuario/Oficina bloqueados 🔒).</p>
+            </div>
+            <button type="button" id="btnScanFicha" class="btn btn-primary">Escanear Bien</button>
+          </div>
+          <div class="form-group">
+            <input id="invSearchInput" type="text" class="form-control" placeholder="Buscar por Código SBN, Serie, Marca, Modelo, Descripción, Usuario u Oficina...">
+          </div>
+          <div class="pill-row" id="invFilterPills">
+            <button type="button" class="filter-pill active" data-filter="ALL">Todos</button>
+            <button type="button" class="filter-pill" data-filter="INCOMPLETOS">Datos faltantes</button>
+            <button type="button" class="filter-pill" data-filter="POR_VERIFICAR">Por verificar</button>
+            <button type="button" class="filter-pill" data-filter="PROVISIONAL">Código provisional</button>
+            <button type="button" class="filter-pill" data-filter="TRAMITE">En papeleta</button>
+            <button type="button" class="filter-pill" data-filter="NUEVOS">Ingresos nuevos</button>
+            <button type="button" class="filter-pill" data-filter="BAJA">Dados de baja</button>
+          </div>
+          <div id="invListCount" class="card-sub" style="margin-bottom:8px;"></div>
+          <div id="invListContainer" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: INGRESO DE BIENES NUEVOS ==================== -->
+      <section id="tab-ingresos" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Ingreso de Bienes Nuevos (Altas + PDF)</h2>
+              <p class="card-sub">Registra la Orden de Compra / Guía escaneada y agrega uno o varios bienes (duplica filas para cantidades iguales).</p>
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="form-group">
+              <label class="form-label" for="ingFecha">Fecha de ingreso</label>
+              <input id="ingFecha" type="date" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ingProveedor">Proveedor</label>
+              <input id="ingProveedor" type="text" class="form-control" placeholder="Razón social del proveedor">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ingOrdenCompra">N° Orden de Compra / Guía</label>
+              <input id="ingOrdenCompra" type="text" class="form-control" placeholder="Ej. OC-00451-2026">
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="ingExpedienteSgd">N° Seguimiento / Expediente SGD</label>
+              <input id="ingExpedienteSgd" type="text" class="form-control" placeholder="Ej. E2049581">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ingPdfFile">PDF Escaneado (Guía + Orden de Compra)</label>
+              <input id="ingPdfFile" type="file" accept="application/pdf,image/*" class="form-control">
+              <div id="ingPdfInfo" class="card-sub" style="margin-top:4px;">Se guardará en Drive → Documentos_Ingreso_OTI</div>
+            </div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Detalle de Bienes Recibidos</h3>
+              <p class="card-sub">Busca el bien para autocompletar su categoría. Si llegaron varios iguales, usa <strong>Duplicar</strong> y solo cambia la Serie.</p>
+            </div>
+            <button type="button" id="btnAddIngresoRow" class="btn btn-primary btn-sm">+ Agregar otro bien</button>
+          </div>
+
+          <div id="ingresoRowsContainer"></div>
+          <datalist id="datalistMarcas"></datalist>
+
+          <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;">
+
+          <div class="grid-3">
+            <div class="form-group">
+              <label class="form-label" for="ingUsuarioSelect">Usuario a cargo inicial</label>
+              <div class="input-row">
+                <select id="ingUsuarioSelect" class="form-control"></select>
+                <button type="button" id="btnIngNuevoUsuario" class="btn btn-ghost btn-sm" title="Crear nuevo usuario">+</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ingOficinaSelect">Oficina / Ambiente inicial</label>
+              <select id="ingOficinaSelect" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ingObservacion">Observación general</label>
+              <input id="ingObservacion" type="text" class="form-control" placeholder="Opcional">
+            </div>
+          </div>
+
+          <button type="button" id="btnGuardarIngreso" class="btn btn-ok btn-block">Registrar Ingreso y Guardar PDF en Drive</button>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Ingresos Registrados Recientes</h3>
+          </div>
+          <div id="ingresosHistoryContainer" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: ARMADOR DE PAPELETAS ==================== -->
+      <section id="tab-armar" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Paso 1: Pistolear Equipos para Papeleta (<span id="trayCountHeader">0</span>)</h2>
+              <p class="card-sub">Escanea primero todos los equipos separados (aunque sean de distintos usuarios o categorías). El sistema los ordenará.</p>
+            </div>
+            <div class="asset-actions">
+              <button type="button" id="btnScanTray" class="btn btn-primary">Pistolear Equipos (HD)</button>
+              <button type="button" id="btnClearTray" class="btn btn-ghost btn-sm">Vaciar</button>
+            </div>
+          </div>
+
+          <div class="input-row" style="margin-bottom:12px;">
+            <input id="trayManualInput" type="text" class="form-control" placeholder="Agregar manual por Código SBN o Serie...">
+            <button type="button" id="btnTrayManualAdd" class="btn btn-primary">Agregar</button>
+          </div>
+
+          <div id="trayBulkBar" class="pill-row hidden">
+            <button type="button" id="btnMarkAllRaee" class="btn btn-warn btn-sm">Marcar todos como X (RAEE)</button>
+            <button type="button" id="btnMarkAllMalo" class="btn btn-ghost btn-sm">Marcar todos como M (Malo)</button>
+            <button type="button" id="btnMarkAllRegular" class="btn btn-ghost btn-sm">Marcar todos como R (Regular)</button>
+          </div>
+
+          <div id="trayItemsContainer" class="item-list"></div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title" style="margin-bottom:12px;">Paso 2: Datos del Trámite y Destino (Anexo N° 01)</h3>
+          <div class="grid-3">
+            <div class="form-group">
+              <label class="form-label" for="papFecha">Fecha</label>
+              <input id="papFecha" type="date" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="papTipo">Tipo</label>
+              <select id="papTipo" class="form-control">
+                <option value="DESPLAZAMIENTO INTERNO">DESPLAZAMIENTO INTERNO</option>
+                <option value="SALIDA">SALIDA</option>
+                <option value="REINGRESO">REINGRESO</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="papMotivo">Motivo</label>
+              <select id="papMotivo" class="form-control">
+                <option value="REASIGNACION">REASIGNACIÓN / TRASLADO (sin marcar motivo especial)</option>
+                <option value="PARA BAJA">PARA BAJA</option>
+                <option value="MANTENIMIENTO">MANTENIMIENTO</option>
+                <option value="EVENTO">EVENTO</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="papDocAutoriza">Documento que autoriza el traslado</label>
+              <input id="papDocAutoriza" type="text" class="form-control" placeholder="Ej. Informe Técnico N° 012-2026-OTI-FCS">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="papObservacion">Observación</label>
+              <input id="papObservacion" type="text" class="form-control" placeholder="Opcional">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="papDestinoSelect">Usuario Destino / Receptor</label>
+            <div class="input-row">
+              <select id="papDestinoSelect" class="form-control"></select>
+              <button type="button" id="btnEditDestino" class="btn btn-ghost btn-sm">Editar</button>
+              <button type="button" id="btnNewDestino" class="btn btn-primary btn-sm">+ Nuevo</button>
+            </div>
+          </div>
+          <div class="grid-4">
+            <div class="form-group">
+              <label class="form-label" for="papDestDni">DNI Destino</label>
+              <input id="papDestDni" type="text" class="form-control" maxlength="12">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="papDestDir">Dirección Destino</label>
+              <input id="papDestDir" type="text" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="papDestOfi">Unidad u Oficina Destino</label>
+              <input id="papDestOfi" type="text" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="papDestSede">Local o Sede Destino</label>
+              <input id="papDestSede" type="text" class="form-control">
+            </div>
+          </div>
+
+          <div class="switch-row" style="margin-top:6px;">
+            <div>
+              <strong style="font-size:0.86rem;">Separar papeletas por categoría / tipo de bien</strong>
+              <div class="card-sub">Actívalo para bajas masivas (solo CPUs aparte, teclados aparte). Desactívalo para pocos equipos mixtos (ej. 1 CPU + 1 Monitor + 1 Teclado en 1 sola hoja). Máx. 7 ítems por hoja.</div>
+            </div>
+            <input id="papSplitByCat" type="checkbox">
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Paso 3: Vista Previa del Lote de Papeletas</h3>
+              <p class="card-sub" id="papPreviewSummary">Agrega bienes en el Paso 1 para ver cómo se agruparán automáticamente.</p>
+            </div>
+          </div>
+          <div id="papPreviewContainer" class="item-list" style="margin-bottom:14px;"></div>
+          <button type="button" id="btnGeneratePapeletas" class="btn btn-ok btn-block" disabled>Guardar Papeletas y Generar Anexo N° 01 (Imprimir / PDF)</button>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: SEGUIMIENTO Y REGULARIZACIÓN DE PAPELETAS ==================== -->
+      <section id="tab-papeletas" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Papeletas de Desplazamiento y Evidencias</h2>
+              <p class="card-sub">Cuando tengas las firmas físicas, sube el PDF aquí para guardarlo en Drive y actualizar oficialmente el responsable/oficina.</p>
+            </div>
+          </div>
+          <div class="pill-row" id="papFilterPills">
+            <button type="button" class="filter-pill active" data-pfilter="PENDIENTE_FIRMA">Pendientes de firma (<span id="cntPapPend">0</span>)</button>
+            <button type="button" class="filter-pill" data-pfilter="FIRMADA_REGULARIZADA">Firmadas / Regularizadas</button>
+            <button type="button" class="filter-pill" data-pfilter="ANULADA">Anuladas</button>
+            <button type="button" class="filter-pill" data-pfilter="ALL">Todas</button>
+          </div>
+          <div id="papeletasListContainer" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 6: DIRECTORIO USUARIOS Y OFICINAS ==================== -->
+      <section id="tab-directorio" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Directorio de Usuarios y Ambientes</h2>
+              <p class="card-sub">Precargado desde el consolidado. Edita DNI/correo una sola vez y quedará listo para futuras papeletas.</p>
+            </div>
+            <div class="asset-actions">
+              <button type="button" id="btnAddUserDir" class="btn btn-primary btn-sm">+ Nuevo Usuario</button>
+              <button type="button" id="btnAddUbiDir" class="btn btn-ghost btn-sm">+ Nueva Oficina</button>
+            </div>
+          </div>
+          <div class="pill-row" id="dirTabs">
+            <button type="button" class="filter-pill active" data-dir="usuarios">Usuarios (<span id="cntDirUsers">0</span>)</button>
+            <button type="button" class="filter-pill" data-dir="ubicaciones">Oficinas / Ambientes (<span id="cntDirUbis">0</span>)</button>
+          </div>
+          <div class="form-group">
+            <input id="dirSearchInput" type="text" class="form-control" placeholder="Buscar usuario, DNI, correo u oficina...">
+          </div>
+          <div id="dirListContainer" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 7: RESUMEN Y CONFIGURACIÓN ==================== -->
+      <section id="tab-resumen" class="tab-panel hidden">
+        <div class="grid-4 grid-2-mobile" style="margin-bottom:14px;" id="kpiGrid"></div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3 class="card-title" style="margin-bottom:12px;">Distribución por Categoría TI</h3>
+            <div id="catBarsContainer"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title" style="margin-bottom:10px;">Sincronización y Configuración</h3>
+            <div id="syncStatusBox" class="alert alert-info"></div>
+            <div class="asset-actions" style="margin-bottom:14px;">
+              <button type="button" id="btnForceSync" class="btn btn-primary">Sincronización Completa</button>
+              <button type="button" id="btnFlushQueue" class="btn btn-warn">Subir Cola Offline</button>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="cfgCampana">Campaña activa</label>
+              <input id="cfgCampana" type="text" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="cfgSede">Local o Sede por defecto</label>
+              <input id="cfgSede" type="text" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="cfgNewPass">Cambiar contraseña (opcional)</label>
+              <input id="cfgNewPass" type="password" class="form-control" placeholder="Dejar vacío para mantener actual">
+            </div>
+            <button type="button" id="btnSaveConfig" class="btn btn-ok btn-block">Guardar Configuración</button>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ==================== MODAL ESCÁNER UNIVERSAL HD ==================== -->
+  <div id="scannerModal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:540px;">
+      <div class="modal-head">
+        <h3 id="scannerModalTitle">Escáner de Códigos de Barras HD</h3>
+        <button type="button" id="btnCloseScanner" class="btn btn-ghost btn-sm">Cerrar</button>
+      </div>
+      <div class="scanner-box">
+        <div class="scanner-video-wrap" id="scannerTapArea" title="Tocar para enfocar">
+          <video id="nativeVideo" class="hidden" playsinline muted autoplay></video>
+          <div id="nativeGuide" class="scanner-guide hidden"></div>
+          <div id="reader" style="width:100%;"></div>
+        </div>
+        <div class="scanner-bar">
+          <span class="status-pill"><span id="scanDot" class="status-dot"></span><span id="scanStatusText">Iniciando...</span></span>
+          <div class="asset-actions">
+            <button type="button" id="btnSwitchLens" class="btn btn-ghost btn-sm hidden">Lente</button>
+            <button type="button" id="btnTorch" class="btn btn-ghost btn-sm btn-torch hidden">Linterna: OFF</button>
+          </div>
+        </div>
+      </div>
+      <div id="scannerLiveFeedback" class="hidden"></div>
+      <p style="font-size:0.76rem;color:var(--text-muted);text-align:center;margin:10px 0 0;">
+        Toca el recuadro de video para reenfocar · Lee códigos 1D/SBN y QR
+      </p>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL FICHA DEL BIEN (EDICIÓN SEGURA) ==================== -->
+  <div id="fichaModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h3 id="fichaTitle">Ficha del Bien</h3>
+          <div id="fichaSubtitle" class="card-sub"></div>
+        </div>
+        <button type="button" id="btnCloseFicha" class="btn btn-ghost btn-sm">Cerrar</button>
+      </div>
+
+      <div id="fichaAlerts"></div>
+      <div id="fichaPdfBox" class="hidden" style="margin-bottom:12px;">
+        <a id="fichaPdfLink" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Ver Guía de Remisión / Orden de Compra (PDF)</a>
+      </div>
+
+      <div id="fichaProvisionalBox" class="alert alert-warn hidden">
+        <div style="margin-bottom:6px;"><strong>Código provisional detectado:</strong> Cuando Patrimonio etiquete este bien, reemplázalo por el Código SBN oficial:</div>
+        <div class="input-row">
+          <input id="fichaNuevoSbn" type="text" class="form-control" placeholder="Nuevo Código SBN oficial">
+          <button type="button" id="btnScanNuevoSbn" class="btn btn-primary btn-sm">Escanear</button>
+        </div>
+      </div>
+
+      <div class="lock-box">
+        <div class="lock-box-head">
+          <span>🔒 Custodia Patrimonial (Solo modificable con Papeleta firmada)</span>
+          <button type="button" id="btnFichaToTray" class="btn btn-warn btn-sm">+ Enviar a Papeleta</button>
+        </div>
+        <div class="grid-2">
+          <div><span class="form-label">Usuario a cargo</span><strong id="fichaUsuarioLock" style="font-size:0.88rem;">-</strong></div>
+          <div><span class="form-label">Oficina Patrimonial</span><strong id="fichaOficinaLock" style="font-size:0.88rem;">-</strong></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="fichaMarca">Marca</label>
+          <input id="fichaMarca" type="text" class="form-control" list="datalistMarcas">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="fichaModelo">Modelo</label>
+          <input id="fichaModelo" type="text" class="form-control">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="fichaSerie">Serie</label>
+          <div class="input-row">
+            <input id="fichaSerie" type="text" class="form-control">
+            <button type="button" id="btnScanFichaSerie" class="btn btn-ghost btn-sm">Scan</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="fichaCodInt">Código Interno</label>
+          <input id="fichaCodInt" type="text" class="form-control">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="fichaEstadoUnac">Estado UNAC (Anexo N° 01)</label>
+          <select id="fichaEstadoUnac" class="form-control">
+            <option value="">Sin especificar</option>
+            <option value="N">N — Nuevo</option>
+            <option value="B">B — Bueno</option>
+            <option value="R">R — Regular</option>
+            <option value="M">M — Malo</option>
+            <option value="X">X — RAEE</option>
+            <option value="Y">Y — Chatarra</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="fichaEstadoOti">Estado Operativo OTI</label>
+          <select id="fichaEstadoOti" class="form-control">
+            <option value="Operativo">Operativo</option>
+            <option value="En Mantenimiento">En Mantenimiento</option>
+            <option value="En Almacén OTI">En Almacén OTI</option>
+            <option value="En Evento">En Evento</option>
+            <option value="En Trámite Baja">En Trámite Baja</option>
+            <option value="Dado de Baja">Dado de Baja</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="fichaDetalle">Detalle Técnico (Tipo / Color / Otros)</label>
+        <input id="fichaDetalle" type="text" class="form-control">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="fichaObs">Observación</label>
+        <textarea id="fichaObs" class="form-control"></textarea>
+      </div>
+
+      <div class="asset-actions" style="justify-content:flex-end;margin-bottom:14px;">
+        <button type="button" id="btnSaveFicha" class="btn btn-ok">Guardar Cambios de Ficha</button>
+      </div>
+
+      <details id="fichaHistoryDetails">
+        <summary style="cursor:pointer;font-weight:700;font-size:0.86rem;color:#38bdf8;">Ver historial de papeletas y verificaciones</summary>
+        <div id="fichaHistoryBody" class="item-list" style="margin-top:10px;"></div>
+      </details>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL SUBIR PDF FIRMADO (REGULARIZAR) ==================== -->
+  <div id="regularizarModal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:480px;">
+      <div class="modal-head">
+        <h3 id="regModalTitle">Regularizar Papeleta Firmada</h3>
+        <button type="button" id="btnCloseReg" class="btn btn-ghost btn-sm">Cerrar</button>
+      </div>
+      <div id="regSummaryBox" class="alert alert-info"></div>
+      <div class="form-group">
+        <label class="form-label" for="regNroPatrimonio">N° REG. de Patrimonio (opcional)</label>
+        <input id="regNroPatrimonio" type="text" class="form-control" placeholder="Número de registro sellado por Patrimonio">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="regPdfFile">PDF Escaneado con Firmas (Obligatorio)</label>
+        <input id="regPdfFile" type="file" accept="application/pdf,image/*" class="form-control">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="regObs">Nota adicional (opcional)</label>
+        <input id="regObs" type="text" class="form-control" placeholder="Ej. Entregado con firmas completas">
+      </div>
+      <button type="button" id="btnConfirmRegularizar" class="btn btn-ok btn-block">Subir PDF a Drive y Actualizar Inventario</button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL USUARIO (CREAR / EDITAR) ==================== -->
+  <div id="userModal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:500px;">
+      <div class="modal-head">
+        <h3 id="userModalTitle">Editar / Crear Usuario</h3>
+        <button type="button" id="btnCloseUserModal" class="btn btn-ghost btn-sm">Cerrar</button>
+      </div>
+      <input type="hidden" id="usrEditId">
+      <div class="form-group">
+        <label class="form-label" for="usrNombre">Apellidos y Nombres *</label>
+        <input id="usrNombre" type="text" class="form-control" required>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="usrDni">DNI</label>
+          <input id="usrDni" type="text" class="form-control" maxlength="12" placeholder="8 dígitos">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="usrCorreo">Correo electrónico</label>
+          <input id="usrCorreo" type="email" class="form-control" placeholder="nombre@unac.edu.pe">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="usrSubArea">Sub-Área</label>
+          <input id="usrSubArea" type="text" class="form-control" placeholder="Ej. CTIC, Decanato">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="usrOficina">Unidad u Oficina</label>
+          <input id="usrOficina" type="text" class="form-control" placeholder="Ej. FCS·CTIC">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="usrSede">Local o Sede</label>
+          <input id="usrSede" type="text" class="form-control">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="usrDireccion">Dirección (para destino)</label>
+          <input id="usrDireccion" type="text" class="form-control">
+        </div>
+      </div>
+      <button type="button" id="btnSaveUserModal" class="btn btn-ok btn-block">Guardar Usuario</button>
+    </div>
+  </div>
+
+  <!-- ==================== OVERLAYS GLOBALES ==================== -->
+  <div id="loadingOverlay" class="loading-overlay hidden">
+    <div class="spinner"></div>
+    <div id="loadingText" style="font-weight:700;font-size:0.92rem;">Procesando...</div>
+  </div>
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="config.js"></script>
+  <script src="db.js"></script>
+  <script src="scanner.js"></script>
+  <script src="anexo01.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1651,6 +1651,11 @@
 
   // Arranque
   document.addEventListener('DOMContentLoaded', function () {
+    const ver = 'v' + ((window.APP_CONFIG && window.APP_CONFIG.APP_VERSION) || '1.1');
+    if ($('loginVersionChip')) $('loginVersionChip').textContent = ver;
+    if ($('topbarVersionChip')) $('topbarVersionChip').textContent = ver;
+    document.title = 'Inventario OTI — FCS UNAC ' + ver;
+
     wireEvents();
     try {
       const lastOp = localStorage.getItem(OP_KEY);

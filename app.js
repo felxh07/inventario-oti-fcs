@@ -248,10 +248,6 @@
           esc(u.oficina) + ' (' + esc(u.subArea) + ')</option>';
       }).join('');
 
-    const curVerifOfi = $('verifOficinaSelect').value;
-    $('verifOficinaSelect').innerHTML = ofiOpts;
-    if (curVerifOfi) $('verifOficinaSelect').value = curVerifOfi;
-
     const curIngOfi = $('ingOficinaSelect').value;
     $('ingOficinaSelect').innerHTML = ofiOpts;
     if (curIngOfi) $('ingOficinaSelect').value = curIngOfi;
@@ -1457,8 +1453,73 @@
       btn.addEventListener('click', function () { switchTab(btn.dataset.tab); });
     });
 
-    // Módulo 1: Verificación
-    $('verifOficinaSelect').addEventListener('change', renderVerifRoom);
+    // Módulo 1: Verificación (Buscador rápido de Ambiente / Oficina)
+    function stripAccents(s) {
+      return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+    }
+
+    function renderVerifOficinaMatches() {
+      const inp = $('verifOficinaSearch');
+      const box = $('verifOficinaAcList');
+      const q = stripAccents(inp.value);
+      const ubis = InventoryDB.cache.ubicaciones.slice().sort(function (a, b) {
+        return (a.oficina || '').localeCompare(b.oficina || '');
+      });
+      const matches = ubis.filter(function (u) {
+        if (!q) return true;
+        return stripAccents(u.oficina + ' ' + u.subArea).indexOf(q) !== -1;
+      });
+
+      if (!matches.length) {
+        box.innerHTML = '<div class="ac-item" style="cursor:default;color:var(--text-muted);">No se encontraron ambientes con "' + esc(inp.value) + '"</div>';
+        box.classList.remove('hidden');
+        return;
+      }
+
+      box.innerHTML = matches.slice(0, 30).map(function (u) {
+        return '<div class="ac-item" data-ofi="' + esc(u.oficina) + '">' +
+          '<strong>' + esc(u.oficina) + '</strong>' +
+          '<span>' + esc(u.subArea || '-') + ' · ' + (u.bienesRegistrados || 0) + ' bienes</span>' +
+        '</div>';
+      }).join('');
+      box.classList.remove('hidden');
+
+      box.querySelectorAll('.ac-item[data-ofi]').forEach(function (item) {
+        item.addEventListener('mousedown', function (ev) {
+          ev.preventDefault();
+          seleccionarVerifOficina(item.dataset.ofi);
+        });
+      });
+    }
+
+    function seleccionarVerifOficina(oficina) {
+      $('verifOficinaSelect').value = oficina || '';
+      $('verifOficinaSearch').value = oficina || '';
+      $('verifOficinaAcList').classList.add('hidden');
+      $('btnClearVerifOfi').classList.toggle('hidden', !oficina);
+      renderVerifRoom();
+    }
+
+    $('verifOficinaSearch').addEventListener('focus', renderVerifOficinaMatches);
+    $('verifOficinaSearch').addEventListener('input', function () {
+      $('verifOficinaSelect').value = '';
+      $('btnClearVerifOfi').classList.toggle('hidden', !$('verifOficinaSearch').value.trim());
+      renderVerifOficinaMatches();
+    });
+    $('verifOficinaSearch').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = $('verifOficinaAcList').querySelector('.ac-item[data-ofi]');
+        if (first) seleccionarVerifOficina(first.dataset.ofi);
+      }
+    });
+    $('verifOficinaSearch').addEventListener('blur', function () {
+      setTimeout(function () { $('verifOficinaAcList').classList.add('hidden'); }, 180);
+    });
+    $('btnClearVerifOfi').addEventListener('click', function () {
+      seleccionarVerifOficina('');
+      $('verifOficinaSearch').focus();
+    });
     $('btnOpenVerifScanner').addEventListener('click', function () {
       if (!$('verifOficinaSelect').value) { toast('Primero elige la oficina donde estás.', 'warn'); return; }
       openScanner('VERIF', 'Verificando: ' + $('verifOficinaSelect').value);

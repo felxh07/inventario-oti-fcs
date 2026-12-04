@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-  <title>Inventario OTI — FCS UNAC v1.1</title>
-  <link rel="stylesheet" href="styles.css?v=1.1">
+  <title>Inventario OTI — FCS UNAC v1.2</title>
+  <link rel="stylesheet" href="styles.css?v=1.2">
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
 <body>
@@ -19,7 +19,7 @@
             <path d="M15 5v14"/><path d="M19 5v14"/>
           </svg>
         </div>
-        <h1>Inventario OTI — FCS <span class="version-chip" id="loginVersionChip">v1.1</span></h1>
+        <h1>Inventario OTI — FCS <span class="version-chip" id="loginVersionChip">v1.2</span></h1>
         <p>Universidad Nacional del Callao · Control Patrimonial TI</p>
       </div>
       <div id="loginError" class="alert alert-err hidden"></div>
@@ -50,7 +50,7 @@
           </svg>
         </div>
         <div>
-          <div class="topbar-title">Inventario OTI — FCS <span class="version-chip" id="topbarVersionChip">v1.1</span></div>
+          <div class="topbar-title">Inventario OTI — FCS <span class="version-chip" id="topbarVersionChip">v1.2</span></div>
           <div class="topbar-sub" id="topbarSub">Operador: - · Campaña INV-2026</div>
         </div>
       </div>
@@ -86,9 +86,14 @@
             <button type="button" id="btnOpenVerifScanner" class="btn btn-primary">Abrir Escáner HD</button>
           </div>
           <div class="grid-2">
-            <div class="form-group">
-              <label class="form-label" for="verifOficinaSelect">Ambiente / Oficina actual</label>
-              <select id="verifOficinaSelect" class="form-control"></select>
+            <div class="form-group ac-wrap">
+              <label class="form-label" for="verifOficinaSearch">Ambiente / Oficina actual (buscador rápido)</label>
+              <div class="input-row">
+                <input id="verifOficinaSearch" type="text" class="form-control" placeholder="Buscar ambiente (ej. 05, CTIC, Lab, Decanato)..." autocomplete="off">
+                <button type="button" id="btnClearVerifOfi" class="btn btn-ghost btn-sm hidden" title="Cambiar ambiente">✕</button>
+              </div>
+              <input id="verifOficinaSelect" type="hidden" value="">
+              <div id="verifOficinaAcList" class="ac-list hidden"></div>
             </div>
             <div class="form-group">
               <label class="form-label" for="verifManualInput">Búsqueda / Ingreso manual (SBN o Serie)</label>
@@ -625,10 +630,10 @@
   </div>
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="config.js?v=1.1"></script>
-  <script src="db.js?v=1.1"></script>
-  <script src="scanner.js?v=1.1"></script>
-  <script src="anexo01.js?v=1.1"></script>
-  <script src="app.js?v=1.1"></script>
+  <script src="config.js?v=1.2"></script>
+  <script src="db.js?v=1.2"></script>
+  <script src="scanner.js?v=1.2"></script>
+  <script src="anexo01.js?v=1.2"></script>
+  <script src="app.js?v=1.2"></script>
 </body>
 </html>
